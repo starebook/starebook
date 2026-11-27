@@ -75,15 +75,21 @@ def open_ports(ports=COMMON_PORTS, timeout: float = 0.4) -> list[int]:
     return result
 
 
+def local_proxy() -> str:
+    """A proxy client listening on a common localhost port, if any."""
+    ports = open_ports()
+    return f"http://127.0.0.1:{ports[0]}" if ports else ""
+
+
 def effective_proxy(cfg: dict) -> str:
     """Resolve which proxy the HTTP clients should use.
 
-    Priority: manual > macOS system proxy > environment variable.
-    The system proxy (scutil) reflects the user's real global VPN and is more
-    authoritative than env vars, which may be injected by unrelated tools.
+    Priority: manual > macOS system proxy > local proxy port > env variable.
+    Environment proxies are last because this tool is often launched from an
+    IDE/sandbox that injects a proxy unrelated to the user's real VPN.
     Empty string means a direct connection (correct for TUN-mode global VPN).
     """
     manual = (cfg.get("proxy") or "").strip()
     if manual:
         return manual
-    return system_proxy() or env_proxy_pick()
+    return system_proxy() or local_proxy() or env_proxy_pick()

@@ -29,7 +29,13 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     try:
         categories_html = fetch_page(base + "/categories", cfg, force)
     except Exception as exc:
-        return {"base": base, "categories": [], "books": [], "errors": [f"分类页获取失败: {type(exc).__name__}"]}
+        detail = str(exc).strip() or type(exc).__name__
+        if len(detail) > 90:
+            detail = detail[:90] + "…"
+        return {
+            "base": base, "categories": [], "books": [],
+            "errors": [f"分类页获取失败（地址连通，但抓取失败）: {detail}"],
+        }
 
     all_categories = parse_categories(categories_html)
     category_tree = parse_category_tree(categories_html)
@@ -53,7 +59,7 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
             try:
                 items = future.result()
             except Exception as exc:
-                errors.append(f"{cat['name']}: {type(exc).__name__}")
+                errors.append(f"{cat['name']}: {str(exc).strip() or type(exc).__name__}")
                 continue
             for item in items:
                 if item["book_key"] not in seen:

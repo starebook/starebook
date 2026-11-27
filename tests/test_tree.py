@@ -10,8 +10,9 @@ def test_parse_category_tree():
           <li class="subcategory-name"><a href="/category/49/Business-of-Art">Business of Art&nbsp;<span class="books-count">(730)</span></a></li></ul>
     </div>"""
     tree = parse_category_tree(html)
-    assert tree == [{"id": 1, "name": "Arts", "children": [
-        {"id": 40, "name": "Architecture"}, {"id": 49, "name": "Business of Art"}
+    assert tree == [{"id": 1, "name": "Arts", "zh": "艺术", "children": [
+        {"id": 40, "name": "Architecture", "zh": "建筑"},
+        {"id": 49, "name": "Business of Art", "zh": "艺术商业"},
     ]}]
 
 

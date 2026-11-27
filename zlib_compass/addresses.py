@@ -43,9 +43,10 @@ def _describe_exception(exc: Exception) -> str:
 def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> dict:
     """Check a mirror using only public static pages.
 
-    Requests only the public /categories page: no /book/ page, no download
-    endpoint, no login. Checking the same page the tool actually reads avoids
-    a mirror showing "正常" while the book list stays empty.
+    Requests only the homepage: no /book/, no download endpoint, no login, and
+    no /categories. Connectivity and book-list availability are different
+    things: a mirror may be reachable while its category pages fail. Book
+    fetching errors are reported separately in the panel.
     When proxy is None it is resolved automatically from config/env/system.
     """
     url = normalize_url(url)
@@ -53,7 +54,7 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
     timeout = timeout if timeout is not None else request_timeout(cfg)
     chosen_proxy = effective_proxy(cfg) if proxy is None else proxy
     proxy_options = {"proxy": chosen_proxy} if chosen_proxy else {}
-    target = url + "/categories"
+    target = url + "/"
     started = time.perf_counter()
     result = {"url": url, "ok": False, "status": None, "latency_ms": None, "note": ""}
     try:

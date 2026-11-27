@@ -5,6 +5,8 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
+from . import i18n
+
 CATEGORY_RE = re.compile(r"/category/(\d+)(?:/[^?\"']*)?(?:\?|$)")
 BOOK_RE = re.compile(r"/book/([^/]+)/([^\"?#]+)")
 YEAR_RE = re.compile(r"(?:年\s*:\s*|Year\s*:\s*)(\d{4})")
@@ -61,16 +63,22 @@ def parse_category_tree(html: str) -> list[dict]:
                 r"\s*\(\d+\)\s*$", "", child_link.get_text(" ", strip=True)
             ).strip()
             if name:
-                children.append({"id": int(child_match.group(1)), "name": name})
+                children.append({
+                    "id": int(child_match.group(1)), "name": name,
+                    "zh": i18n.translate(name),
+                })
+        parent_name = heading.get_text(" ", strip=True).strip()
         tree.append({
             "id": int(match.group(1)),
-            "name": heading.get_text(" ", strip=True).strip(),
+            "name": parent_name,
+            "zh": i18n.translate(parent_name),
             "children": children,
         })
     if tree:
         return tree
     # Fallback for mirrors with a flat category page.
-    return [{"id": c["id"], "name": c["name"], "children": []}
+    return [{"id": c["id"], "name": c["name"],
+             "zh": i18n.translate(c["name"]), "children": []}
             for c in parse_categories(html)]
 
 
@@ -182,6 +190,15 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
             else (fmt_match.group(1).upper() if fmt_match else "")
         )
 
+        # Cover images are lazy-loaded via data-src on the real site. We only
+        # store the public CDN URL; the browser fetches the image itself.
+        cover_img = card.select_one("img[data-src]") or card.select_one("img[src]")
+        cover_raw = (
+            (cover_img.get("data-src") or cover_img.get("src") or "")
+            if cover_img else ""
+        )
+        cover = urljoin(base_url, cover_raw) if cover_raw else ""
+
         books.append(
             {
                 "book_key": book_key,
@@ -193,7 +210,9 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
                 "format": fmt_value,
                 "size": attr_size,
                 "category": category["name"],
+                "category_zh": i18n.translate(category["name"]),
                 "category_id": category["id"],
+                "cover": cover,
                 "global_id": global_id,
                 "added_rank": index + 1,
                 "path": href if href.startswith("/") else "/" + href.lstrip("/"),

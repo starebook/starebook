@@ -23,8 +23,8 @@ DEFAULT_CONFIG = {
     "workers": 6,
     "cache_minutes": 30,
     "per_category_limit": 12,
-    "max_categories": 40,
-    "max_books": 100,
+    "max_categories": 60,
+    "max_books": 500,
     "page_size": 20,
 }
 

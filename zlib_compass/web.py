@@ -83,6 +83,8 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .fmt-EPUB{background:#ede9fe;color:#6d28d9}.fmt-PDF{background:#fee2e2;color:#b91c1c}.fmt-MOBI{background:#dcfce7;color:#15803d}
 .fmt-AZW3{background:#fef3c7;color:#b45309}.fmt-DJVU{background:#e0f2fe;color:#0369a1}.fmt-TXT{background:#f1f5f9;color:#475569}
 .fmt-OTHER{background:#f3e8ff;color:#7e22ce}
+.cover{width:36px;height:50px;object-fit:cover;border-radius:3px;border:1px solid var(--line);background:#f1f5f9;flex:none}
+.book-cell{display:flex;gap:9px;align-items:flex-start}
 .langs{display:flex;flex-wrap:wrap;gap:6px}
 .lang-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--line);border-radius:14px;font-size:12px;cursor:pointer;user-select:none}
 .lang-chip.on{background:#eff6ff;border-color:#93c5fd;color:var(--blue)}
@@ -201,6 +203,17 @@ function openPicker(kind){
   $('pickerSearch').hidden=kind!=='category';$('pickerSearch').value='';
   renderPicker();$('pickerModal').hidden=false;
 }
+function syncCatParents(){
+  document.querySelectorAll('#pickerBody .cat-group').forEach(g=>{
+    const p=g.querySelector('.cat-parent input');
+    const kids=[...g.querySelectorAll('.cat-child input')];
+    if(!p||!kids.length)return;
+    const on=kids.filter(k=>k.checked).length;
+    p.checked=on===kids.length;
+    p.indeterminate=on>0&&on<kids.length;
+    if(p.checked)state.draftCats.add(p.dataset.cat);else state.draftCats.delete(p.dataset.cat);
+  });
+}
 function renderPicker(){
   const kind=state.pickerKind,d=state.view||{};
   if(kind==='category'){
@@ -209,23 +222,36 @@ function renderPicker(){
     for(const g of d.category_tree||[]){
       const kids=(g.children||[]).filter(c=>!needle||c.name.toLowerCase().includes(needle)||g.name.toLowerCase().includes(needle));
       if(!kids.length)continue;
-      const on=state.draftCats.has(String(g.id));
-      html+=`<div class="cat-group"><label class="cat-parent"><input type="checkbox" data-cat="${g.id}" ${on?'checked':''}>${esc(g.name)} <span class="hint">(${counts[g.id]||0})</span></label><div class="cat-kids">`;
+      const all=g.children||[];
+      const picked=all.filter(c=>state.draftCats.has(String(c.id))).length;
+      const full=all.length>0&&picked===all.length;
+      const on=state.draftCats.has(String(g.id))||full;
+      const indet=!on&&picked>0;
+      const zh=g.zh?`${esc(g.zh)} · `:'';
+      html+=`<div class="cat-group"><label class="cat-parent"><input type="checkbox" data-cat="${g.id}" data-indet="${indet?1:0}" ${on?'checked':''}>${zh}${esc(g.name)} <span class="hint">(${counts[g.id]||0})</span></label><div class="cat-kids">`;
       for(const c of kids){
         const ck=state.draftCats.has(String(c.id));
-        html+=`<label class="cat-child"><input type="checkbox" data-cat="${c.id}" ${ck?'checked':''}>${esc(c.name)} <span class="hint">(${counts[c.id]||0})</span></label>`;
+        const czh=c.zh?`${esc(c.zh)} · `:'';
+        html+=`<label class="cat-child"><input type="checkbox" data-cat="${c.id}" ${ck?'checked':''}>${czh}${esc(c.name)} <span class="hint">(${counts[c.id]||0})</span></label>`;
       }
       html+='</div></div>';
     }
     $('pickerBody').innerHTML=html||'<div class="hint">没有匹配的分类</div>';
+    $('pickerBody').querySelectorAll('.cat-parent input').forEach(cb=>{
+      if(cb.dataset.indet==='1')cb.indeterminate=true;
+    });
     $('pickerBody').querySelectorAll('input[data-cat]').forEach(cb=>cb.onchange=()=>{
       const id=cb.dataset.cat;
-      if(cb.checked)state.draftCats.add(id);else state.draftCats.delete(id);
       if(cb.classList.contains('cat-parent')){
+        cb.indeterminate=false;
         cb.closest('.cat-group').querySelectorAll('.cat-child input').forEach(k=>{
           k.checked=cb.checked;
           if(cb.checked)state.draftCats.add(k.dataset.cat);else state.draftCats.delete(k.dataset.cat);
         });
+        if(cb.checked)state.draftCats.add(id);else state.draftCats.delete(id);
+      }else{
+        if(cb.checked)state.draftCats.add(id);else state.draftCats.delete(id);
+        if(!$('pickerSearch').value.trim())syncCatParents();
       }
       updatePickerLabels();
     });
@@ -321,10 +347,10 @@ async function load(force=false){
     $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
   }
   if(!$('proxy').value)$('proxy').value=d.proxy||'';
-  $('stats').textContent=`筛选结果 ${d.total} 本 · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本`;
+  $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本`;
   $('books').innerHTML=d.items.map(b=>`<tr>
-    <td><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></td>
-    <td>${esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
+    <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" loading="lazy" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+    <td>${b.category_zh?`${esc(b.category_zh)}<div class="hint">${esc(b.category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
   document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
     await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
     const tag=a.parentElement.querySelector('.tag');tag.textContent='已跳转';tag.classList.add('seen');
@@ -386,9 +412,16 @@ $('checkAll').onclick=async()=>{
   await pollTask(id,'all');
 };
 $('discover').onclick=async()=>{
-  const b=$('discover');b.disabled=true;b.textContent='获取中…';
-  await api('/api/discover',{method:'POST'});await load();
-  b.disabled=false;b.textContent='从公开列表获取地址';
+  // Discovering replaces the pool; checking while it runs would use a stale
+  // list, so keep the check button disabled until the new pool is loaded.
+  const b=$('discover'),chk=$('checkAll');
+  b.disabled=true;chk.disabled=true;b.textContent='获取中…';chk.textContent='获取中禁用';
+  try{
+    await api('/api/discover',{method:'POST'});await load();
+  }finally{
+    b.disabled=false;chk.disabled=false;
+    b.textContent='从公开列表获取地址';chk.textContent='检查连通性';
+  }
 };
 $('settingsBtn').onclick=()=>{$('settingsModal').hidden=false};
 $('settingsClose').onclick=()=>{$('settingsModal').hidden=true};
@@ -443,6 +476,7 @@ def view(
         "probes": probes,
         "proxy": cfg.get("proxy", ""),
         "last_check": last_check,
+        "max_books": int(cfg.get("max_books", 500)),
     }
 
 

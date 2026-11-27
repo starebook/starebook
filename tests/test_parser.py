@@ -51,3 +51,16 @@ def test_parse_books_from_attributes():
     assert b["language"] == "中文"
     assert b["format"] == "PDF"
     assert b["publisher"] == "Foo Press"
+
+
+def test_cover_and_category_zh():
+    """Real cards expose a lazy-loaded cover via data-src; category names get Chinese labels."""
+    html = """<div id="searchResultBox"><div class="book-item"><z-bookcard id="1"
+        href="/book/ABC/some-book.html" language="Chinese" year="2019"
+        extension="pdf" filesize="4.85 MB">
+        <img data-src="https://cdn.example/cover.jpg">
+        <div slot="title">指端光阴</div><div slot="author">徐方芳</div>
+    </z-bookcard></div></div>"""
+    books = parse_books(html, "https://a.test", {"id": 40, "name": "Architecture"})
+    assert books[0]["cover"] == "https://cdn.example/cover.jpg"
+    assert books[0]["category_zh"] == "建筑"
