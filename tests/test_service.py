@@ -2,7 +2,7 @@ from zlib_compass import service, store
 
 
 def fake_digest():
-    def make(key, title, year, rank, fmt="PDF", lang="英语", cat="A", cid=1):
+    def make(key, title, year, rank, gid=0, fmt="PDF", lang="英语", cat="A", cid=1):
         return {
             "book_key": key,
             "title": title,
@@ -12,6 +12,8 @@ def fake_digest():
             "year": year,
             "category": cat,
             "category_id": cid,
+            "global_id": gid,
+            "size": "1.2 MB",
             "added_rank": rank,
             "path": f"/book/{key}/x.html",
             "url": f"https://a.test/book/{key}/x.html",
@@ -21,9 +23,9 @@ def fake_digest():
         "base": "https://a.test",
         "categories": [{"id": 1, "name": "A"}],
         "books": [
-            make("a", "Alpha", 2020, 1),
-            make("b", "Beta", 2026, 2, fmt="EPUB", lang="西班牙语", cat="B", cid=2),
-            make("c", "Gamma", None, 3),
+            make("a", "Alpha", 2020, 1, gid=100),
+            make("b", "Beta", 2026, 2, gid=300, fmt="EPUB", lang="西班牙语", cat="B", cid=2),
+            make("c", "Gamma", None, 3, gid=200),
         ],
         "errors": [],
     }
@@ -34,8 +36,9 @@ def test_sort_published_and_added(monkeypatch):
     monkeypatch.setattr(store, "clicked_keys", lambda: set())
     cfg = {"max_books": 100, "page_size": 2}
 
+    # Global id: b(300) > c(200) > a(100), a true cross-category "newest".
     added = service.query_books(cfg, sort="added", page=1)
-    assert [b["book_key"] for b in added["items"]] == ["a", "b"]
+    assert [b["book_key"] for b in added["items"]] == ["b", "c"]
 
     published = service.query_books(cfg, sort="published", page=1)
     assert [b["book_key"] for b in published["items"]] == ["b", "a"]
@@ -52,3 +55,21 @@ def test_filters_and_pagination(monkeypatch):
 
     hidden = service.query_books(cfg, hide_clicked=True, sort="added", page=2)
     assert [b["book_key"] for b in hidden["items"]] == ["c"]
+
+
+def test_language_multi_select(monkeypatch):
+    monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: fake_digest())
+    monkeypatch.setattr(store, "clicked_keys", lambda: set())
+    cfg = {"max_books": 100, "page_size": 20}
+    result = service.query_books(cfg, language="英语,西班牙语", sort="added")
+    assert {b["book_key"] for b in result["items"]} == {"a", "b", "c"}
+    only_es = service.query_books(cfg, language="西班牙语", sort="added")
+    assert [b["book_key"] for b in only_es["items"]] == ["b"]
+
+
+def test_size_field_present(monkeypatch):
+    monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: fake_digest())
+    monkeypatch.setattr(store, "clicked_keys", lambda: set())
+    cfg = {"max_books": 100, "page_size": 20}
+    result = service.query_books(cfg)
+    assert result["items"][0]["size"] == "1.2 MB"

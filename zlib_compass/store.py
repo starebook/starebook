@@ -37,10 +37,15 @@ def init_db() -> None:
                 ok INTEGER NOT NULL,
                 status INTEGER,
                 latency_ms REAL,
+                note TEXT,
                 checked_at REAL NOT NULL
             );
             """
         )
+        # Migration: older databases lack the note column.
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(probe_cache)")}
+        if "note" not in columns:
+            conn.execute("ALTER TABLE probe_cache ADD COLUMN note TEXT")
 
 
 def mark_clicked(book_key: str) -> None:
@@ -84,13 +89,14 @@ def save_probes(results: list[dict]) -> None:
     with connect() as conn:
         for r in results:
             conn.execute(
-                "INSERT OR REPLACE INTO probe_cache(url, ok, status, latency_ms, checked_at) "
-                "VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO probe_cache(url, ok, status, latency_ms, note, checked_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     r["url"],
                     1 if r["ok"] else 0,
                     r.get("status"),
                     r.get("latency_ms"),
+                    r.get("note", ""),
                     now,
                 ),
             )

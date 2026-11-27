@@ -85,6 +85,14 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
         attr_lang = card.get("language", "") if is_card else ""
         attr_fmt = card.get("extension", "") if is_card else ""
         attr_pub = card.get("publisher", "") if is_card else ""
+        attr_size = card.get("filesize", "") if is_card else ""
+        # Numeric book id is a global, monotonic key across categories — the
+        # category-local added_rank alone cannot express a global "latest".
+        book_id = card.get("id", "") if is_card else ""
+        try:
+            global_id = int(book_id)
+        except (TypeError, ValueError):
+            global_id = 0
 
         # Slot-based title/author (rendered inside <z-bookcard>).
         slot_title = card.select_one('[slot="title"]')
@@ -143,8 +151,10 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
                 "year": year_value,
                 "language": lang_value,
                 "format": fmt_value,
+                "size": attr_size,
                 "category": category["name"],
                 "category_id": category["id"],
+                "global_id": global_id,
                 "added_rank": index + 1,
                 "path": href if href.startswith("/") else "/" + href.lstrip("/"),
                 "url": urljoin(base_url, href),

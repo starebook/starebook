@@ -55,6 +55,14 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
                     seen.add(item["book_key"])
                     books.append(item)
 
+    # A successful digest IS proof the current address works. Reflect it in the
+    # probe cache so the status badge and the book list never disagree.
+    if not force or books:
+        store.save_probes([{
+            "url": base, "ok": True, "status": 200,
+            "latency_ms": None, "note": "正常",
+        }])
+
     result = {"base": base, "categories": categories, "books": books, "errors": errors}
     store.set_cache(digest_cache_key, json.dumps(result, ensure_ascii=False))
     return result
@@ -79,7 +87,8 @@ def query_books(
     if fmt:
         books = [b for b in books if b["format"] == fmt]
     if language:
-        books = [b for b in books if b["language"] == language]
+        wanted = {x.strip() for x in language.split(",") if x.strip()}
+        books = [b for b in books if b["language"] in wanted]
     if category:
         books = [
             b for b in books
@@ -95,12 +104,15 @@ def query_books(
     if hide_clicked:
         books = [b for b in books if b["book_key"] not in clicked]
 
-    # Official semantics: "added" preserves the source's order=date rank;
-    # "published" uses the year field displayed on the source card.
+    # Sorting rules (answer to "what is the cross-category order"):
+    # - added: site-wide global book id (monotonic, larger = more recently added).
+    #   This is the only key that gives a true global "newest added" across
+    #   categories; category-local added_rank cannot be compared across feeds.
+    # - published: the year shown on the source card, then newest id first.
     if sort == "published":
-        books.sort(key=lambda b: (b["year"] or 0, -b["added_rank"]), reverse=True)
+        books.sort(key=lambda b: (b.get("year") or 0, b.get("global_id", 0)), reverse=True)
     else:
-        books.sort(key=lambda b: (b["added_rank"], b["category_id"]))
+        books.sort(key=lambda b: b.get("global_id", 0), reverse=True)
 
     books = books[: int(cfg.get("max_books", 100))]
     for book in books:
