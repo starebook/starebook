@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import store
+from . import i18n, store
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
 from .parser import parse_books, parse_categories, parse_category_tree
@@ -17,7 +17,8 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
 
     digest_cache_key = f"digest:{base}"
     if not force:
-        cached = store.get_cache(digest_cache_key, 60)
+        ttl = int(cfg.get("cache_minutes", 30)) * 60
+        cached = store.get_cache(digest_cache_key, ttl)
         if cached:
             result = json.loads(cached)
             # Never reuse an empty digest: that is what makes a healthy mirror
@@ -102,7 +103,24 @@ def query_books(
 ) -> dict:
     cfg = cfg or load_config()
     digest = build_digest(cfg, force)
-    books = list(digest["books"])
+
+    # Cached digests may predate the translation work. Normalize every time so
+    # old cache entries immediately show Chinese labels without a refetch.
+    all_books = digest["books"]
+    for book in all_books:
+        book["language"] = i18n.translate_language(book.get("language", ""))
+        book["category_zh"] = i18n.translate(book.get("category", "")) or book.get("category_zh", "")
+    category_tree = []
+    for node in digest.get("category_tree", []):
+        item = dict(node)
+        item["zh"] = i18n.translate(node.get("name", "")) or node.get("zh", "")
+        item["children"] = [
+            {**child, "zh": i18n.translate(child.get("name", "")) or child.get("zh", "")}
+            for child in node.get("children", [])
+        ]
+        category_tree.append(item)
+
+    books = list(all_books)
     clicked = store.clicked_keys()
 
     if fmt:
@@ -114,7 +132,7 @@ def query_books(
     if category:
         wanted_ids = {int(x) for x in category.split(",") if x.strip().isdigit()}
         # Selecting a parent category also selects all of its children.
-        for node in digest.get("category_tree", []):
+        for node in category_tree:
             if node["id"] in wanted_ids:
                 wanted_ids.update(c["id"] for c in node.get("children", []))
         books = [b for b in books if b["category_id"] in wanted_ids]
@@ -155,13 +173,13 @@ def query_books(
         "pages": pages,
         "items": books[start : start + page_size],
         "categories": digest["categories"],
-        "category_tree": digest.get("category_tree", []),
+        "category_tree": category_tree,
         "clicked_total": sum(1 for b in books if b["clicked"]),
         "category_counts": {
             str(cid): sum(1 for b in books if b["category_id"] == cid)
             for cid in {b["category_id"] for b in books}
         },
-        "formats": sorted({b["format"] for b in digest["books"] if b["format"]}),
-        "languages": sorted({b["language"] for b in digest["books"] if b["language"]}),
+        "formats": sorted({b["format"] for b in all_books if b["format"]}),
+        "languages": sorted({b["language"] for b in all_books if b["language"]}),
         "errors": digest["errors"],
     }

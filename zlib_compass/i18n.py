@@ -1,8 +1,11 @@
-"""中文分类名映射。
+"""中文分类名与语言名映射。
 
-源站（含 zh.* 镜像）的分类名均为英文，这里给出常见一级/二级分类的中文对照。
-未命中的分类保留原文，不做机器翻译，避免出现错误译名。
+源站（含 zh.* 镜像）的分类名均为英文，语言字段则随镜像语言变化
+（英文镜像写 English，中文镜像写 英语）。这里统一映射为中文，
+未命中的条目保留原文，避免出现错误译名。
 """
+
+from .i18n_data import CATEGORY_ZH_EXTRA
 
 CATEGORY_ZH: dict[str, str] = {
     # ---- 一级分类 ----
@@ -118,6 +121,53 @@ CATEGORY_ZH: dict[str, str] = {
 }
 
 
+# 站点分类全量对照（单独数据文件维护），覆盖 i18n_data 中的条目。
+CATEGORY_ZH.update(CATEGORY_ZH_EXTRA)
+
+LANGUAGE_ZH: dict[str, str] = {
+    "English": "英语", "en": "英语", "eng": "英语",
+    "Chinese": "中文", "zh": "中文", "chi": "中文", "zh-CN": "中文",
+    "Traditional Chinese": "繁体字", "zh-TW": "繁体字", "zh-HK": "繁体字",
+    "French": "法语", "fr": "法语", "fre": "法语",
+    "Spanish": "西班牙语", "es": "西班牙语", "spa": "西班牙语",
+    "Italian": "意大利语", "it": "意大利语", "ita": "意大利语",
+    "Russian": "俄语", "ru": "俄语", "rus": "俄语",
+    "German": "德语", "de": "德语", "ger": "德语",
+    "Japanese": "日语", "ja": "日语", "jpn": "日语",
+    "Korean": "韩语", "ko": "韩语", "kor": "韩语",
+    "Portuguese": "葡萄牙语", "pt": "葡萄牙语", "por": "葡萄牙语",
+    "Brazilian Portuguese": "巴西葡萄牙语", "pt-BR": "巴西葡萄牙语",
+    "Vietnamese": "越南语", "vi": "越南语",
+    "Indonesian": "印度尼西亚语", "id": "印度尼西亚语",
+    "Hindi": "印地语", "hi": "印地语",
+    "Romanian": "罗马尼亚语", "ro": "罗马尼亚语",
+    "Moldavian": "摩尔多瓦语", "mo": "摩尔多瓦语",
+    "Dutch": "荷兰语", "nl": "荷兰语", "dut": "荷兰语",
+    "Latin": "拉丁语", "la": "拉丁语", "lat": "拉丁语",
+    "Breton": "凯尔特语", "br": "凯尔特语",
+    "Bengali": "孟加拉语", "bn": "孟加拉语",
+    "Urdu": "乌拉都语", "ur": "乌拉都语",
+    "Greek": "希腊语", "el": "希腊语", "gre": "希腊语",
+    "Abkhazian": "阿布哈兹语", "ab": "阿布哈兹语",
+    "Bulgarian": "保加利亚语", "bg": "保加利亚语",
+    "Ukrainian": "乌克兰语", "uk": "乌克兰语",
+    "Tatar": "鞑靼语", "tt": "鞑靼语",
+    "Hungarian": "匈牙利语", "hu": "匈牙利语",
+    "Turkish": "土耳其语", "tr": "土耳其语",
+    "Albanian": "阿尔巴尼亚语", "sq": "阿尔巴尼亚语",
+    "Polish": "波兰语", "pl": "波兰语",
+    "Czech": "捷克语", "cs": "捷克语",
+}
+
+
 def translate(name: str) -> str:
-    """Return the Chinese name, or the original when no mapping exists."""
+    """Return the Chinese category name, or an empty string when unknown."""
     return CATEGORY_ZH.get((name or "").strip(), "")
+
+
+def translate_language(name: str) -> str:
+    """Normalize a language label to Chinese, keeping already-Chinese values."""
+    value = (name or "").strip()
+    if not value:
+        return ""
+    return LANGUAGE_ZH.get(value, LANGUAGE_ZH.get(value.lower(), value))

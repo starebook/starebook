@@ -183,7 +183,11 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
             if attr_year and attr_year.isdigit()
             else (int(year_match.group(1)) if year_match else None)
         )
-        lang_value = attr_lang or (lang_match.group(1) if lang_match else "")
+        # Normalize at the source so English and zh mirrors produce the same
+        # Chinese label (and the filter values stay stable across mirrors).
+        lang_value = i18n.translate_language(
+            attr_lang or (lang_match.group(1) if lang_match else "")
+        )
         fmt_value = (
             attr_fmt.upper()
             if attr_fmt

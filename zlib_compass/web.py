@@ -50,7 +50,20 @@ header{background:var(--card);border-bottom:1px solid var(--line);padding:11px 2
 h1{font-size:17px;margin:0;font-weight:600}
 main{max-width:1200px;margin:18px auto;padding:0 20px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
-.filter-panel{position:sticky;top:47px;z-index:5;box-shadow:0 3px 12px rgba(15,23,42,.05)}
+.filter-panel{position:sticky;top:47px;z-index:5;box-shadow:0 3px 12px rgba(15,23,42,.08)}
+.table-panel{padding-top:4px}
+.selected-cats{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;max-height:76px;overflow:auto}
+.selected-cats[hidden]{display:none}
+.selcat{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:11px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:12px;white-space:nowrap}
+.selcat b{cursor:pointer;font-weight:600;color:#60a5fa}
+.selcat b:hover{color:#dc2626}
+.busy-strip{display:none;margin-top:9px;padding:7px 11px;border-radius:6px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:13px;font-weight:600}
+.busy-strip[hidden]{display:none}
+.busy-strip::after{content:'';display:inline-block;width:8px;height:8px;margin-left:8px;border-radius:50%;background:#2563eb;animation:pulse 1s infinite}
+@keyframes pulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+.lightbox{position:fixed;inset:0;background:rgba(15,23,42,.88);display:flex;align-items:center;justify-content:center;z-index:30;cursor:zoom-out;padding:24px}
+.lightbox[hidden]{display:none}
+.lightbox img{max-width:94vw;max-height:92vh;object-fit:contain;border-radius:4px;box-shadow:0 12px 48px rgba(0,0,0,.5);cursor:zoom-out}
 .row{display:flex;flex-wrap:wrap;gap:9px;align-items:center}
 button,select,input{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--text)}
 button{cursor:pointer;background:var(--blue);color:#fff;border-color:var(--blue)}button.ghost{background:#fff;color:var(--text)}button.mini{padding:4px 9px;font-size:12px}button:disabled{opacity:.55;cursor:wait}
@@ -83,7 +96,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .fmt-EPUB{background:#ede9fe;color:#6d28d9}.fmt-PDF{background:#fee2e2;color:#b91c1c}.fmt-MOBI{background:#dcfce7;color:#15803d}
 .fmt-AZW3{background:#fef3c7;color:#b45309}.fmt-DJVU{background:#e0f2fe;color:#0369a1}.fmt-TXT{background:#f1f5f9;color:#475569}
 .fmt-OTHER{background:#f3e8ff;color:#7e22ce}
-.cover{width:36px;height:50px;object-fit:cover;border-radius:3px;border:1px solid var(--line);background:#f1f5f9;flex:none}
+.cover{width:36px;height:50px;object-fit:cover;border-radius:3px;border:1px solid var(--line);background:#f1f5f9;flex:none;cursor:zoom-in}
 .book-cell{display:flex;gap:9px;align-items:flex-start}
 .langs{display:flex;flex-wrap:wrap;gap:6px}
 .lang-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border:1px solid var(--line);border-radius:14px;font-size:12px;cursor:pointer;user-select:none}
@@ -125,12 +138,17 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <button class="ghost mini" id="resetBtn">重置</button>
     <button class="ghost mini" id="refreshBtn">重新拉取数据</button>
   </div>
+  <div class="selected-cats" id="selectedCats" hidden></div>
   <div class="stats" id="stats">—</div>
   <div class="hint" id="status"></div>
+  <div class="busy-strip" id="loadingStrip" hidden>正在更新书单，请稍候…</div>
+</div>
+<div class="panel table-panel">
   <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"></tbody></table>
   <div class="pager"><button class="ghost" id="prev">上一页</button><span id="page"></span><button class="ghost" id="next">下一页</button></div>
 </div>
 </main>
+<div class="lightbox" id="lightbox" hidden><img id="lightboxImg" alt="封面大图"></div>
 <button class="to-top" id="toTop" hidden>↑ 返回顶部</button>
 <div class="modal" id="switchModal" hidden>
   <div class="modal-box switch-box">
@@ -191,6 +209,39 @@ const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>'
 function params(){const a=state.applied;return new URLSearchParams({sort:a.sort,fmt:a.fmt,language:a.language,category:a.category,keyword:a.keyword,page:state.page})}
 function stateOf(p){if(!p)return{label:'未知',cls:'badge'};if(p.ok)return{label:'正常',cls:'ok'};return{label:(p.note||'失败'),cls:'bad'}}
 function fmtClass(f){const m={EPUB:'EPUB',PDF:'PDF',MOBI:'MOBI',AZW3:'AZW3',DJVU:'DJVU',TXT:'TXT'};return 'fmt fmt-'+(m[f]||'OTHER')}
+function setBusy(on,text){
+  $('loadingStrip').hidden=!on;
+  if(text)$('loadingStrip').textContent=text;
+  $('refreshBtn').disabled=on;
+  $('searchBtn').disabled=on;
+}
+function normalizeDraftCats(){
+  for(const g of (state.view&&state.view.category_tree)||[]){
+    const kids=(g.children||[]).map(c=>String(c.id));
+    if(!kids.length)continue;
+    if(kids.every(id=>state.draftCats.has(id)))state.draftCats.add(String(g.id));
+    else state.draftCats.delete(String(g.id));
+  }
+}
+function renderSelectedCats(){
+  const ids=[...new Set((state.applied.category||'').split(',').filter(Boolean))];
+  const box=$('selectedCats');
+  if(!ids.length||!state.view){box.hidden=true;box.innerHTML='';return}
+  const names=new Map();
+  for(const g of state.view.category_tree||[]){
+    names.set(String(g.id),g.zh||g.name);
+    for(const c of g.children||[])names.set(String(c.id),c.zh||c.name);
+  }
+  box.hidden=false;
+  box.innerHTML='<span class="hint" style="margin:0">已选分类（'+ids.length+'）：</span>'+
+    ids.map(id=>`<span class="selcat">${esc(names.get(id)||id)}<b data-del="${esc(id)}" title="移除">×</b></span>`).join('')+
+    '<button class="ghost mini" id="clearCats">清空</button>';
+  box.querySelectorAll('b[data-del]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.del;state.draftCats.delete(id);
+    state.applied.category=[...state.draftCats].join(',');applySearch();
+  });
+  $('clearCats').onclick=()=>{state.draftCats.clear();applySearch()};
+}
 
 function updatePickerLabels(){
   $('formatBtn').textContent=state.draftFmts.size?`格式（${state.draftFmts.size}）`:'格式（全部）';
@@ -209,7 +260,7 @@ function syncCatParents(){
     const kids=[...g.querySelectorAll('.cat-child input')];
     if(!p||!kids.length)return;
     const on=kids.filter(k=>k.checked).length;
-    p.checked=on===kids.length;
+    p.checked=kids.length>0&&on===kids.length;
     p.indeterminate=on>0&&on<kids.length;
     if(p.checked)state.draftCats.add(p.dataset.cat);else state.draftCats.delete(p.dataset.cat);
   });
@@ -242,7 +293,10 @@ function renderPicker(){
     });
     $('pickerBody').querySelectorAll('input[data-cat]').forEach(cb=>cb.onchange=()=>{
       const id=cb.dataset.cat;
-      if(cb.classList.contains('cat-parent')){
+      // The input lives inside <label class="cat-parent">; checking the input's
+      // own class never matches. Use closest() so a parent really toggles its
+      // whole subtree instead of being reverted by syncCatParents().
+      if(cb.closest('.cat-parent')){
         cb.indeterminate=false;
         cb.closest('.cat-group').querySelectorAll('.cat-child input').forEach(k=>{
           k.checked=cb.checked;
@@ -274,7 +328,8 @@ $('pickerDone').onclick=$('pickerClose').onclick=()=>{$('pickerModal').hidden=tr
 $('pickerModal').onclick=e=>{if(e.target===$('pickerModal'))$('pickerModal').hidden=true};
 $('pickerAll').onclick=()=>{
   if(state.pickerKind==='category'){
-    document.querySelectorAll('#pickerBody input[data-cat]').forEach(cb=>{cb.checked=true;state.draftCats.add(cb.dataset.cat)});
+    document.querySelectorAll('#pickerBody input[data-cat]').forEach(cb=>{cb.checked=true;cb.indeterminate=false;state.draftCats.add(cb.dataset.cat)});
+    if(!$('pickerSearch').value.trim())syncCatParents();
   }else{
     const set=state.pickerKind==='format'?state.draftFmts:state.draftLangs;
     document.querySelectorAll('#pickerBody input[data-val]').forEach(cb=>{cb.checked=true;set.add(cb.dataset.val);cb.parentElement.classList.add('on')});
@@ -332,35 +387,54 @@ function renderAddrList(d){
     const btn=b;btn.disabled=true;btn.textContent='切换中…';
     $('currentState').textContent='切换中…';$('currentState').className='badge badge busy';
     await api('/api/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:btn.dataset.go})});
-    await load(true);
+    // Close the dialog first; the visible busy strip on the list tells the
+    // user that the new mirror is still being fetched.
     $('switchModal').hidden=true;
+    await load(true);
   });
 }
 async function load(force=false){
-  const qs=params();if(force)qs.set('force','1');
-  const d=await api('/api/view?'+qs);state.view=d;
-  if(!state.currentTask){
-    const cur=(d.probes||[]).find(p=>p.url===d.selected),st=stateOf(cur);
-    $('currentUrl').textContent=d.selected;
-    $('currentState').textContent=st.label;
-    $('currentState').className='badge '+(st.cls==='badge'?'':st.cls);
-    $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
+  if(force)setBusy(true,'正在更新书单（重新抓取数据），请稍候…');
+  try{
+    const qs=params();if(force)qs.set('force','1');
+    const d=await api('/api/view?'+qs);state.view=d;
+    normalizeDraftCats();
+    if(!state.currentTask){
+      const cur=(d.probes||[]).find(p=>p.url===d.selected),st=stateOf(cur);
+      $('currentUrl').textContent=d.selected;
+      $('currentState').textContent=st.label;
+      $('currentState').className='badge '+(st.cls==='badge'?'':st.cls);
+      $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
+    }
+    if(!$('proxy').value)$('proxy').value=d.proxy||'';
+    $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本`;
+    $('books').innerHTML=d.items.map(b=>`<tr>
+      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover)}" loading="lazy" title="点击查看大图，再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+      <td>${b.category_zh?`${esc(b.category_zh)}<div class="hint">${esc(b.category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
+    document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
+      await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
+      const tag=a.parentElement.querySelector('.tag');tag.textContent='已跳转';tag.classList.add('seen');
+      const parts=$('stats').textContent.split(' · ');parts[1]='已跳转 '+(parseInt(parts[1].replace(/\D/g,''))+1)+' 本';parts[2]='未跳转 '+(parseInt(parts[2].replace(/\D/g,''))-1)+' 本';$('stats').textContent=parts.join(' · ');
+    }));
+    document.querySelectorAll('#books img.cover').forEach(img=>img.onclick=e=>{
+      e.preventDefault();e.stopPropagation();
+      $('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false;
+    });
+    $('page').textContent=`第 ${d.page} / ${d.pages} 页，共 ${d.total} 本`;
+    $('status').innerHTML=d.errors.length
+      ?`抓取失败：${esc(d.errors.join('；'))}<br>地址可能是临时波动，可点右侧按钮重试。<button class="mini" id="retryBtn" style="margin-top:6px">重试抓取</button>`
+      :'';
+    if(d.errors.length)$('retryBtn').onclick=()=>{
+      const b=$('retryBtn');b.disabled=true;b.textContent='重试中…';load(true);
+    };
+    renderSelectedCats();
+    if(!$('switchModal').hidden)renderAddrList(d);
+    updatePickerLabels();
+  }finally{
+    if(force)setBusy(false);
   }
-  if(!$('proxy').value)$('proxy').value=d.proxy||'';
-  $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本`;
-  $('books').innerHTML=d.items.map(b=>`<tr>
-    <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" loading="lazy" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
-    <td>${b.category_zh?`${esc(b.category_zh)}<div class="hint">${esc(b.category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
-  document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
-    await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
-    const tag=a.parentElement.querySelector('.tag');tag.textContent='已跳转';tag.classList.add('seen');
-    const parts=$('stats').textContent.split(' · ');parts[1]='已跳转 '+(parseInt(parts[1].replace(/\D/g,''))+1)+' 本';parts[2]='未跳转 '+(parseInt(parts[2].replace(/\D/g,''))-1)+' 本';$('stats').textContent=parts.join(' · ');
-  }));
-  $('page').textContent=`第 ${d.page} / ${d.pages} 页，共 ${d.total} 本`;
-  $('status').innerHTML=d.errors.length?`抓取失败：${esc(d.errors.join('；'))}<br>请到「网络设置」诊断或点「重新拉取数据」。`:'';
-  if(!$('switchModal').hidden)renderAddrList(d);
-  updatePickerLabels();
 }
+$('lightbox').onclick=()=>{$('lightbox').hidden=true;$('lightboxImg').src=''};
 async function startCheck(urls,scope){
   const r=await api('/api/check/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls,scope})});
   return r.task_id;
