@@ -4,6 +4,11 @@ import json
 
 import httpx
 
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:
+    cffi_requests = None
+
 from . import store
 
 HEADERS = {
@@ -32,10 +37,20 @@ def fetch_page(url: str, cfg: dict, force: bool = False) -> str:
         cached = store.get_cache(cache_key, ttl)
         if cached is not None:
             return cached
-    with make_client(cfg) as client:
-        response = client.get(url)
-        response.raise_for_status()
+    if cffi_requests is not None:
+        response = cffi_requests.get(
+            url, impersonate="chrome", timeout=cfg.get("timeout", 8)
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"HTTP {response.status_code}")
         html = response.text
+    else:
+        with make_client(cfg) as client:
+            response = client.get(url)
+            response.raise_for_status()
+            html = response.text
+    if "checking your browser" in html.lower():
+        raise RuntimeError("遇到浏览器验证页")
     store.set_cache(cache_key, html)
     return html
 

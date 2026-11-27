@@ -7,6 +7,11 @@ from urllib.parse import urlparse
 
 import httpx
 
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:  # optional, but recommended for JS-challenge pages
+    cffi_requests = None
+
 from . import store
 from .config import load_config, normalize_url, save_config
 from .fetcher import HEADERS
@@ -28,21 +33,28 @@ def probe(url: str, timeout: int = 8, trust_env: bool = False) -> dict:
     started = time.perf_counter()
     result = {"url": url, "ok": False, "status": None, "latency_ms": None, "note": ""}
     try:
-        with httpx.Client(
-            timeout=timeout,
-            follow_redirects=True,
-            trust_env=trust_env,
-            headers=HEADERS,
-        ) as client:
-            response = client.get(url + "/")
-        result["status"] = response.status_code
+        if cffi_requests is not None:
+            response = cffi_requests.get(url + "/", impersonate="chrome", timeout=timeout)
+            status, text = response.status_code, response.text
+        else:
+            with httpx.Client(
+                timeout=timeout,
+                follow_redirects=True,
+                trust_env=trust_env,
+                headers=HEADERS,
+            ) as client:
+                response = client.get(url + "/")
+            status, text = response.status_code, response.text
+        result["status"] = status
         result["latency_ms"] = int((time.perf_counter() - started) * 1000)
-        text = response.text
-        if response.status_code != 200:
-            result["note"] = f"HTTP {response.status_code}"
-        elif not any(marker.lower() in text.lower() for marker in MARKERS):
+        lowered = text.lower()
+        if status != 200:
+            result["note"] = f"HTTP {status}"
+        elif "checking your browser" in lowered:
+            result["note"] = "浏览器验证页，需本机复查"
+        elif not any(marker.lower() in lowered for marker in MARKERS):
             result["note"] = "页面内容不像 Z-Library"
-        elif "/category/" not in text and "categories" not in text.lower():
+        elif "/category/" not in text and "categories" not in lowered:
             result["note"] = "缺少分类入口"
         else:
             result["ok"] = True
