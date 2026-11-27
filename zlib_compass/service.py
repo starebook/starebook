@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from . import store
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
-from .parser import parse_books, parse_categories
+from .parser import parse_books, parse_categories, parse_category_tree
 
 
 def build_digest(cfg: dict, force: bool = False) -> dict:
@@ -19,7 +19,11 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     if not force:
         cached = store.get_cache(digest_cache_key, 60)
         if cached:
-            return json.loads(cached)
+            result = json.loads(cached)
+            # Never reuse an empty digest: that is what makes a healthy mirror
+            # look like it "cannot fetch data" after an earlier transient error.
+            if result.get("books"):
+                return result
 
     errors: list[str] = []
     try:
@@ -28,6 +32,7 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
         return {"base": base, "categories": [], "books": [], "errors": [f"分类页获取失败: {type(exc).__name__}"]}
 
     all_categories = parse_categories(categories_html)
+    category_tree = parse_category_tree(categories_html)
     max_categories = int(cfg.get("max_categories", 40))
     # Only scan a bounded number of categories: enough to fill 100 books and
     # avoids hammering the mirror with 800+ requests per refresh.
@@ -55,16 +60,26 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
                     seen.add(item["book_key"])
                     books.append(item)
 
-    # A successful digest IS proof the current address works. Reflect it in the
-    # probe cache so the status badge and the book list never disagree.
-    if not force or books:
-        store.save_probes([{
-            "url": base, "ok": True, "status": 200,
-            "latency_ms": None, "note": "正常",
-        }])
+    # A successful digest IS proof the current address works. Keep the latency
+    # measured by the connectivity check instead of wiping it with None.
+    if books:
+        previous = next(
+            (p for p in store.list_probes() if p["url"] == base), {}
+        )
+        try:
+            store.save_probes([{
+                "url": base, "ok": True, "status": 200,
+                "latency_ms": previous.get("latency_ms"), "note": "正常",
+            }])
+        except Exception:
+            pass  # status bookkeeping must never break the book list
 
-    result = {"base": base, "categories": categories, "books": books, "errors": errors}
-    store.set_cache(digest_cache_key, json.dumps(result, ensure_ascii=False))
+    result = {
+        "base": base, "categories": categories, "category_tree": category_tree,
+        "books": books, "errors": errors,
+    }
+    if books:
+        store.set_cache(digest_cache_key, json.dumps(result, ensure_ascii=False))
     return result
 
 
@@ -85,15 +100,18 @@ def query_books(
     clicked = store.clicked_keys()
 
     if fmt:
-        books = [b for b in books if b["format"] == fmt]
+        wanted_fmt = {x.strip().upper() for x in fmt.split(",") if x.strip()}
+        books = [b for b in books if b["format"].upper() in wanted_fmt]
     if language:
         wanted = {x.strip() for x in language.split(",") if x.strip()}
         books = [b for b in books if b["language"] in wanted]
     if category:
-        books = [
-            b for b in books
-            if b["category"] == category or str(b["category_id"]) == category
-        ]
+        wanted_ids = {int(x) for x in category.split(",") if x.strip().isdigit()}
+        # Selecting a parent category also selects all of its children.
+        for node in digest.get("category_tree", []):
+            if node["id"] in wanted_ids:
+                wanted_ids.update(c["id"] for c in node.get("children", []))
+        books = [b for b in books if b["category_id"] in wanted_ids]
     if keyword:
         needle = keyword.strip().lower()
         books = [
@@ -131,6 +149,12 @@ def query_books(
         "pages": pages,
         "items": books[start : start + page_size],
         "categories": digest["categories"],
+        "category_tree": digest.get("category_tree", []),
+        "clicked_total": sum(1 for b in books if b["clicked"]),
+        "category_counts": {
+            str(cid): sum(1 for b in books if b["category_id"] == cid)
+            for cid in {b["category_id"] for b in books}
+        },
         "formats": sorted({b["format"] for b in digest["books"] if b["format"]}),
         "languages": sorted({b["language"] for b in digest["books"] if b["language"]}),
         "errors": digest["errors"],

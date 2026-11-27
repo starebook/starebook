@@ -84,6 +84,12 @@ def clear_cache() -> None:
         conn.execute("DELETE FROM cache")
 
 
+def delete_cache(prefix: str) -> None:
+    """Delete cached entries whose key starts with prefix."""
+    with connect() as conn:
+        conn.execute("DELETE FROM cache WHERE key LIKE ?", (prefix + "%",))
+
+
 def save_probes(results: list[dict]) -> None:
     now = time.time()
     with connect() as conn:

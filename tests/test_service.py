@@ -73,3 +73,26 @@ def test_size_field_present(monkeypatch):
     cfg = {"max_books": 100, "page_size": 20}
     result = service.query_books(cfg)
     assert result["items"][0]["size"] == "1.2 MB"
+
+
+def test_format_and_category_multi_select(monkeypatch):
+    monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: fake_digest())
+    monkeypatch.setattr(store, "clicked_keys", lambda: set())
+    cfg = {"max_books": 100, "page_size": 20}
+    # fake_digest has PDF(a,c) and EPUB(b); categories A(1) and B(2)
+    r = service.query_books(cfg, fmt="PDF,EPUB", category="1,2")
+    assert {b["book_key"] for b in r["items"]} == {"a", "b", "c"}
+    r2 = service.query_books(cfg, fmt="EPUB")
+    assert [b["book_key"] for b in r2["items"]] == ["b"]
+    r3 = service.query_books(cfg, category="2")
+    assert [b["book_key"] for b in r3["items"]] == ["b"]
+
+
+def test_stats_fields(monkeypatch):
+    monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: fake_digest())
+    monkeypatch.setattr(store, "clicked_keys", lambda: {"a"})
+    cfg = {"max_books": 100, "page_size": 20}
+    r = service.query_books(cfg)
+    assert r["clicked_total"] == 1
+    assert r["total"] == 3
+    assert r["category_counts"] == {"1": 2, "2": 1}

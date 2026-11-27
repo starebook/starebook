@@ -43,7 +43,9 @@ def _describe_exception(exc: Exception) -> str:
 def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> dict:
     """Check a mirror using only public static pages.
 
-    Requests only the homepage: no /book/ page, no download endpoint, no login.
+    Requests only the public /categories page: no /book/ page, no download
+    endpoint, no login. Checking the same page the tool actually reads avoids
+    a mirror showing "正常" while the book list stays empty.
     When proxy is None it is resolved automatically from config/env/system.
     """
     url = normalize_url(url)
@@ -51,16 +53,17 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
     timeout = timeout if timeout is not None else request_timeout(cfg)
     chosen_proxy = effective_proxy(cfg) if proxy is None else proxy
     proxy_options = {"proxy": chosen_proxy} if chosen_proxy else {}
+    target = url + "/categories"
     started = time.perf_counter()
     result = {"url": url, "ok": False, "status": None, "latency_ms": None, "note": ""}
     try:
         if cffi_requests is not None:
             response = cffi_requests.get(
-                url + "/", impersonate="chrome", timeout=timeout, **proxy_options
+                target, impersonate="chrome", timeout=timeout, **proxy_options
             )
             if challenge.is_challenge(response.text):
                 unlocked = challenge.unlock(
-                    url + "/", proxy=chosen_proxy, timeout=int(timeout) + 10
+                    target, proxy=chosen_proxy, timeout=int(timeout) + 10
                 )
                 if unlocked is not None:
                     response = unlocked
@@ -73,7 +76,7 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
                 headers=HEADERS,
                 **proxy_options,
             ) as client:
-                response = client.get(url + "/")
+                response = client.get(target)
             status, text = response.status_code, response.text
         result["status"] = status
         result["latency_ms"] = int((time.perf_counter() - started) * 1000)
@@ -177,7 +180,7 @@ def diagnose(cfg: dict | None = None) -> str:
     lines.append(f"本机常见代理端口: {', '.join(map(str, ports)) if ports else '(无)'}")
     lines.append("")
 
-    target = normalize_url(cfg.get("selected")) + "/"
+    target = normalize_url(cfg.get("selected"))
     modes: list[tuple[str, str]] = [("直连", "")]
     if env:
         modes.append(("环境变量代理", env_proxy_pick_safe(env)))

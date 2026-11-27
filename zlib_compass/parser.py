@@ -34,6 +34,46 @@ def parse_categories(html: str) -> list[dict]:
     return list(found.values())
 
 
+def parse_category_tree(html: str) -> list[dict]:
+    """Parse /categories into parent groups with their subcategories.
+
+    The site renders <h3 class="category-name"> followed by a <ul> of
+    <li class="subcategory-name"> items. Used by the category picker so a
+    parent can select all of its children.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    tree: list[dict] = []
+    for box in soup.select(".subcategories-container"):
+        heading = box.select_one("h3.category-name")
+        if heading is None:
+            continue
+        link = heading.select_one('a[href*="/category/"]')
+        match = CATEGORY_RE.search(link.get("href", "")) if link else None
+        if not match:
+            continue
+        children: list[dict] = []
+        for li in box.select("li.subcategory-name"):
+            child_link = li.select_one('a[href*="/category/"]')
+            child_match = CATEGORY_RE.search(child_link.get("href", "")) if child_link else None
+            if not child_match:
+                continue
+            name = re.sub(
+                r"\s*\(\d+\)\s*$", "", child_link.get_text(" ", strip=True)
+            ).strip()
+            if name:
+                children.append({"id": int(child_match.group(1)), "name": name})
+        tree.append({
+            "id": int(match.group(1)),
+            "name": heading.get_text(" ", strip=True).strip(),
+            "children": children,
+        })
+    if tree:
+        return tree
+    # Fallback for mirrors with a flat category page.
+    return [{"id": c["id"], "name": c["name"], "children": []}
+            for c in parse_categories(html)]
+
+
 def _clean_title(raw: str, authors: list[str]) -> str:
     title = raw
     for noise in NOISE:
