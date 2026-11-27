@@ -78,20 +78,40 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
         seen.add(book_key)
 
         text = card.get_text(" ", strip=True)
-        authors = [
-            a.get_text(" ", strip=True)
-            for a in card.select('a[href^="/author/"]')
-            if a.get_text(strip=True)
-        ]
+        is_card = card.name == "z-bookcard"
+
+        # Attribute-based fields (the real Z-Library template exposes these).
+        attr_year = card.get("year", "") if is_card else ""
+        attr_lang = card.get("language", "") if is_card else ""
+        attr_fmt = card.get("extension", "") if is_card else ""
+        attr_pub = card.get("publisher", "") if is_card else ""
+
+        # Slot-based title/author (rendered inside <z-bookcard>).
+        slot_title = card.select_one('[slot="title"]')
+        slot_author = card.select_one('[slot="author"]')
+        if slot_author and slot_author.get_text(strip=True):
+            authors = [slot_author.get_text(" ", strip=True)]
+        else:
+            authors = [
+                a.get_text(" ", strip=True)
+                for a in card.select('a[href^="/author/"]')
+                if a.get_text(strip=True)
+            ]
+
         anchors = [
             a.get_text(" ", strip=True)
             for a in card.select('a[href^="/book/"]')
             if a.get_text(strip=True)
         ]
-        raw_title = max(anchors, key=len) if anchors else text
+        if slot_title and slot_title.get_text(strip=True):
+            raw_title = slot_title.get_text(" ", strip=True)
+        elif anchors:
+            raw_title = max(anchors, key=len)
+        else:
+            raw_title = text
         title = _clean_title(raw_title, authors) or text[:80]
 
-        publisher = next(
+        publisher = attr_pub or next(
             (
                 a.get_text(" ", strip=True)
                 for a in card.select('a[href^="/publisher/"]')
@@ -102,6 +122,17 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
         year_match = YEAR_RE.search(text)
         lang_match = LANG_RE.search(text)
         fmt_match = FORMAT_RE.search(text)
+        year_value = (
+            int(attr_year)
+            if attr_year and attr_year.isdigit()
+            else (int(year_match.group(1)) if year_match else None)
+        )
+        lang_value = attr_lang or (lang_match.group(1) if lang_match else "")
+        fmt_value = (
+            attr_fmt.upper()
+            if attr_fmt
+            else (fmt_match.group(1).upper() if fmt_match else "")
+        )
 
         books.append(
             {
@@ -109,9 +140,9 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
                 "title": title,
                 "authors": authors,
                 "publisher": publisher,
-                "year": int(year_match.group(1)) if year_match else None,
-                "language": lang_match.group(1) if lang_match else "",
-                "format": fmt_match.group(1).upper() if fmt_match else "",
+                "year": year_value,
+                "language": lang_value,
+                "format": fmt_value,
                 "category": category["name"],
                 "category_id": category["id"],
                 "added_rank": index + 1,

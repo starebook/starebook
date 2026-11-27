@@ -27,7 +27,11 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     except Exception as exc:
         return {"base": base, "categories": [], "books": [], "errors": [f"分类页获取失败: {type(exc).__name__}"]}
 
-    categories = parse_categories(categories_html)
+    all_categories = parse_categories(categories_html)
+    max_categories = int(cfg.get("max_categories", 40))
+    # Only scan a bounded number of categories: enough to fill 100 books and
+    # avoids hammering the mirror with 800+ requests per refresh.
+    categories = all_categories[:max_categories] if max_categories > 0 else all_categories
     books: list[dict] = []
     seen: set[str] = set()
 
@@ -36,7 +40,7 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
         html = fetch_page(url, cfg, force)
         return parse_books(html, base, category, limit)
 
-    workers = max(1, min(8, int(cfg.get("workers", 4))))
+    workers = max(1, min(6, int(cfg.get("workers", 4))))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(fetch_category, cat): cat for cat in categories}
         for future in as_completed(futures):

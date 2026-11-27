@@ -19,10 +19,11 @@ DEFAULT_CONFIG = {
     "auto_switch": True,
     "proxy": "",
     "use_env_proxy": False,
-    "timeout": 6,
+    "timeout": 15,
     "workers": 6,
     "cache_minutes": 30,
-    "per_category_limit": 30,
+    "per_category_limit": 12,
+    "max_categories": 40,
     "max_books": 100,
     "page_size": 20,
 }

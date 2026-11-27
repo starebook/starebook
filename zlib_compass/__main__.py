@@ -13,6 +13,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve").add_argument("--port", type=int, default=8765)
     sub.add_parser("check")
+    sub.add_parser("doctor")
     sub.add_parser("discover")
     sub.add_parser("refresh")
     probe_parser = sub.add_parser("probe")
@@ -33,6 +34,10 @@ def main() -> None:
                 f"{result['note']}"
             )
         print(f"当前地址: {cfg['selected']}")
+    elif args.command == "doctor":
+        from . import addresses
+
+        print(addresses.diagnose(cfg))
     elif args.command == "discover":
         added = addresses.discover(cfg)
         print(f"新增候选地址 {len(added)} 个")

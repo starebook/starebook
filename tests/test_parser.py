@@ -33,3 +33,21 @@ def test_parse_books_limit():
     html = (FIXTURES / "category.html").read_text(encoding="utf-8")
     books = parse_books(html, "https://a.test", {"id": 1, "name": "A"}, limit=2)
     assert len(books) == 2
+
+
+def test_parse_books_from_attributes():
+    """Real Z-Library cards expose year/language/extension as attributes and title/author via slots."""
+    html = """<div id="searchResultBox">
+    <div class="book-item"><z-bookcard id="1" href="/book/ABC123/some-book.html"
+        language="中文" year="2019" extension="pdf" publisher="Foo Press">
+        <div slot="title">指端光阴</div><div slot="author">徐方芳</div>
+    </z-bookcard></div></div>"""
+    books = parse_books(html, "https://zh.z-lib.gd", {"id": 40, "name": "Architecture"})
+    assert len(books) == 1
+    b = books[0]
+    assert b["title"] == "指端光阴"
+    assert b["authors"] == ["徐方芳"]
+    assert b["year"] == 2019
+    assert b["language"] == "中文"
+    assert b["format"] == "PDF"
+    assert b["publisher"] == "Foo Press"

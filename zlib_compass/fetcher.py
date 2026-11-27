@@ -9,7 +9,9 @@ try:
 except ImportError:
     cffi_requests = None
 
-from . import store
+from . import store, challenge, session as shared_session
+from .netenv import effective_proxy
+from urllib.parse import urlparse
 
 HEADERS = {
     "User-Agent": (
@@ -21,15 +23,19 @@ HEADERS = {
 
 
 def proxy_kwargs(cfg: dict) -> dict:
-    proxy = (cfg.get("proxy") or "").strip()
+    proxy = effective_proxy(cfg)
     return {"proxy": proxy} if proxy else {}
+
+
+def request_timeout(cfg: dict) -> float:
+    return float(cfg.get("timeout", 15))
 
 
 def make_client(cfg: dict) -> httpx.Client:
     return httpx.Client(
-        timeout=cfg.get("timeout", 8),
+        timeout=request_timeout(cfg),
         follow_redirects=True,
-        trust_env=bool(cfg.get("use_env_proxy", False)),
+        trust_env=False,
         headers=HEADERS,
         **proxy_kwargs(cfg),
     )
@@ -44,12 +50,18 @@ def fetch_page(url: str, cfg: dict, force: bool = False) -> str:
         if cached is not None:
             return cached
     if cffi_requests is not None:
-        response = cffi_requests.get(
-            url,
-            impersonate="chrome",
-            timeout=cfg.get("timeout", 8),
-            **proxy_kwargs(cfg),
-        )
+        base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
+        sess = shared_session.get_unlocked_session(base, cfg)
+        if sess is None:
+            raise RuntimeError("站点验证（PoW）求解失败，请点「诊断网络」")
+        response = sess.get(url)
+        if challenge.is_challenge(response.text):
+            # Cookie expired mid-run; invalidate and retry once with a fresh solve.
+            shared_session.invalidate()
+            sess = shared_session.get_unlocked_session(base, cfg)
+            if sess is None:
+                raise RuntimeError("浏览器验证页（PoW 求解失败）")
+            response = sess.get(url)
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}")
         html = response.text
@@ -58,8 +70,9 @@ def fetch_page(url: str, cfg: dict, force: bool = False) -> str:
             response = client.get(url)
             response.raise_for_status()
             html = response.text
-    if "checking your browser" in html.lower():
-        raise RuntimeError("遇到浏览器验证页")
+    lowered = html.lower()
+    if "checking your browser" in lowered or "just a moment" in lowered:
+        raise RuntimeError("浏览器验证页：站点要求 JS 挑战，请在浏览器中打开后再试")
     store.set_cache(cache_key, html)
     return html
 
