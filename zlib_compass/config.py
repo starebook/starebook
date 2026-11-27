@@ -17,6 +17,7 @@ DEFAULT_CONFIG = {
         "https://raw.githubusercontent.com/dongyubin/Awesome-Zlibrary/main/README.md",
     ],
     "auto_switch": True,
+    "proxy": "",
     "use_env_proxy": False,
     "timeout": 6,
     "workers": 6,

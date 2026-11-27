@@ -24,17 +24,22 @@ BAD_HOST_RE = re.compile(
 )
 
 
-def probe(url: str, timeout: int = 8, trust_env: bool = False) -> dict:
+def probe(
+    url: str, timeout: int = 8, trust_env: bool = False, proxy: str = ""
+) -> dict:
     """Check a mirror using only public static pages.
 
     Requests only the homepage: no /book/ page, no download endpoint, no login.
     """
     url = normalize_url(url)
+    proxy_options = {"proxy": proxy} if proxy else {}
     started = time.perf_counter()
     result = {"url": url, "ok": False, "status": None, "latency_ms": None, "note": ""}
     try:
         if cffi_requests is not None:
-            response = cffi_requests.get(url + "/", impersonate="chrome", timeout=timeout)
+            response = cffi_requests.get(
+                url + "/", impersonate="chrome", timeout=timeout, **proxy_options
+            )
             status, text = response.status_code, response.text
         else:
             with httpx.Client(
@@ -42,6 +47,7 @@ def probe(url: str, timeout: int = 8, trust_env: bool = False) -> dict:
                 follow_redirects=True,
                 trust_env=trust_env,
                 headers=HEADERS,
+                **proxy_options,
             ) as client:
                 response = client.get(url + "/")
             status, text = response.status_code, response.text
@@ -71,7 +77,13 @@ def check_all(cfg: dict | None = None) -> list[dict]:
     results = []
     with ThreadPoolExecutor(max_workers=max(1, int(cfg.get("workers", 4)))) as pool:
         futures = {
-            pool.submit(probe, url, cfg.get("timeout", 8), cfg.get("use_env_proxy", False)): url
+            pool.submit(
+                probe,
+                url,
+                cfg.get("timeout", 8),
+                cfg.get("use_env_proxy", False),
+                cfg.get("proxy", ""),
+            ): url
             for url in urls
         }
         for future in as_completed(futures):
@@ -94,7 +106,13 @@ def discover(cfg: dict | None = None) -> list[str]:
     found: set[str] = set()
     for source in cfg.get("sources", []):
         try:
-            with httpx.Client(timeout=12, follow_redirects=True, trust_env=True) as client:
+            proxy = cfg.get("proxy", "")
+            with httpx.Client(
+                timeout=12,
+                follow_redirects=True,
+                trust_env=True,
+                **({"proxy": proxy} if proxy else {}),
+            ) as client:
                 text = client.get(source).text
         except Exception:
             continue

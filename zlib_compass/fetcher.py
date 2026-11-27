@@ -20,12 +20,18 @@ HEADERS = {
 }
 
 
+def proxy_kwargs(cfg: dict) -> dict:
+    proxy = (cfg.get("proxy") or "").strip()
+    return {"proxy": proxy} if proxy else {}
+
+
 def make_client(cfg: dict) -> httpx.Client:
     return httpx.Client(
         timeout=cfg.get("timeout", 8),
         follow_redirects=True,
         trust_env=bool(cfg.get("use_env_proxy", False)),
         headers=HEADERS,
+        **proxy_kwargs(cfg),
     )
 
 
@@ -39,7 +45,10 @@ def fetch_page(url: str, cfg: dict, force: bool = False) -> str:
             return cached
     if cffi_requests is not None:
         response = cffi_requests.get(
-            url, impersonate="chrome", timeout=cfg.get("timeout", 8)
+            url,
+            impersonate="chrome",
+            timeout=cfg.get("timeout", 8),
+            **proxy_kwargs(cfg),
         )
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}")
