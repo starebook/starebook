@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urlparse
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -143,34 +145,102 @@ def check_all(cfg: dict | None = None) -> list[dict]:
     return results
 
 
-def discover(cfg: dict | None = None) -> list[str]:
-    """Read candidate domains from configured public lists, then add them to the pool."""
+RAW_GITHUB_RE = re.compile(
+    r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$"
+)
+
+
+def _source_updated_at(source: str, client: httpx.Client, fallback: str = "") -> str:
+    """Best-effort last-commit date for a GitHub README source."""
+    match = RAW_GITHUB_RE.match(source)
+    if not match:
+        return ""
+    owner, repo, branch, path = match.groups()
+    # The commits Atom feed is public and not subject to the API rate limit.
+    # raw.githubusercontent may keep an old branch name after a default-branch
+    # rename, so try the other common branch as well.
+    branches = [branch] + [b for b in ("main", "master") if b != branch]
+    for candidate in branches:
+        atom = f"https://github.com/{owner}/{repo}/commits/{candidate}/{path}.atom"
+        try:
+            response = client.get(atom, timeout=12)
+            found = re.search(r"<updated>([^<]+)</updated>", response.text)
+            if response.status_code == 200 and found:
+                return found.group(1)
+        except Exception:
+            pass
+    api = (
+        f"https://api.github.com/repos/{owner}/{repo}/commits"
+        f"?path={quote(path)}&per_page=1"
+    )
+    try:
+        response = client.get(api, headers={"Accept": "application/vnd.github+json"})
+        payload = response.json()
+        if isinstance(payload, list) and payload:
+            return payload[0]["commit"]["committer"]["date"]
+    except Exception:
+        pass
+    # The GitHub commits API is rate-limited; the raw server's Last-Modified
+    # header is a good fallback when the API is unavailable.
+    if fallback:
+        try:
+            return parsedate_to_datetime(fallback).date().isoformat()
+        except (TypeError, ValueError):
+            return fallback[:10]
+    return ""
+
+
+def _domains_in(text: str) -> set[str]:
+    found: set[str] = set()
+    for raw in CANDIDATE_RE.findall(text):
+        raw = raw.rstrip(".,;:!?)")
+        try:
+            parsed = urlparse(raw)
+        except ValueError:
+            continue
+        host = parsed.netloc.lower()
+        if not ZLIB_HOST_RE.search(host) or BAD_HOST_RE.search(host):
+            continue
+        if parsed.path.startswith("/book/"):
+            continue
+        found.add(f"{parsed.scheme}://{parsed.netloc}")
+    return found
+
+
+def discover_detail(cfg: dict | None = None) -> dict:
+    """Fetch configured public lists and report source freshness and results."""
     cfg = cfg or load_config()
     found: set[str] = set()
+    sources: list[dict] = []
     proxy = effective_proxy(cfg)
-    for source in cfg.get("sources", []):
-        try:
-            with httpx.Client(
-                timeout=12,
-                follow_redirects=True,
-                trust_env=False,
-                **({"proxy": proxy} if proxy else {}),
-            ) as client:
-                text = client.get(source).text
-        except Exception:
-            continue
-        for raw in CANDIDATE_RE.findall(text):
-            raw = raw.rstrip(".,;:!?)")
+    stamp = str(int(time.time()))
+    with httpx.Client(
+        timeout=12,
+        follow_redirects=True,
+        trust_env=False,
+        **({"proxy": proxy} if proxy else {}),
+    ) as client:
+        for source in cfg.get("sources", []):
+            entry: dict = {
+                "url": source, "updated_at": "", "domains": 0,
+                "ok": False, "error": "",
+            }
+            # raw.githubusercontent may cache a README for a long time. A
+            # changing query string forces a fresh lookup without changing the
+            # configured source itself.
+            separator = "&" if "?" in source else "?"
+            last_modified = ""
             try:
-                parsed = urlparse(raw)
-            except ValueError:
-                continue
-            host = parsed.netloc.lower()
-            if not ZLIB_HOST_RE.search(host) or BAD_HOST_RE.search(host):
-                continue
-            if parsed.path.startswith("/book/"):
-                continue
-            found.add(f"{parsed.scheme}://{parsed.netloc}")
+                response = client.get(f"{source}{separator}_={stamp}")
+                response.raise_for_status()
+                last_modified = response.headers.get("last-modified", "")
+                domains = _domains_in(response.text)
+                found.update(domains)
+                entry.update(ok=True, domains=len(domains))
+            except Exception as exc:
+                entry["error"] = describe_exception(exc)
+            entry["updated_at"] = _source_updated_at(source, client, last_modified)
+            sources.append(entry)
 
     known = {item["url"] for item in cfg.get("pool", [])}
     added = sorted(found - known)
@@ -178,7 +248,20 @@ def discover(cfg: dict | None = None) -> list[str]:
         cfg.setdefault("pool", []).append({"url": url, "note": "自动发现"})
     if added:
         save_config(cfg)
-    return added
+
+    info = {
+        "checked_at": time.time(),
+        "found": len(found),
+        "added": len(added),
+        "sources": sources,
+    }
+    store.set_meta("discover_info", json.dumps(info, ensure_ascii=False))
+    return {"added": added, "info": info}
+
+
+def discover(cfg: dict | None = None) -> list[str]:
+    """Read candidate domains from configured public lists, then add them to the pool."""
+    return discover_detail(cfg)["added"]
 
 
 def diagnose(cfg: dict | None = None) -> str:

@@ -96,3 +96,11 @@ def test_stats_fields(monkeypatch):
     assert r["clicked_total"] == 1
     assert r["total"] == 3
     assert r["category_counts"] == {"1": 2, "2": 1}
+
+
+def test_language_picker_priority():
+    values = ["德语", "英语", "乌克兰语", "中文", "法语", "日语", "繁体字", "汉语"]
+    assert service.sorted_languages(values) == [
+        "中文", "繁体字", "英语", "日语", "汉语", "法语",
+        "乌克兰语", "德语",
+    ]

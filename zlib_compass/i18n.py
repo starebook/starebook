@@ -126,7 +126,8 @@ CATEGORY_ZH.update(CATEGORY_ZH_EXTRA)
 
 LANGUAGE_ZH: dict[str, str] = {
     "English": "英语", "en": "英语", "eng": "英语",
-    "Chinese": "中文", "zh": "中文", "chi": "中文", "zh-CN": "中文",
+    "Chinese": "中文", "zh": "中文", "chi": "中文", "zh-CN": "中文", "zh-Hans": "中文",
+    "Mandarin": "汉语", "cmn": "汉语",
     "Traditional Chinese": "繁体字", "zh-TW": "繁体字", "zh-HK": "繁体字",
     "French": "法语", "fr": "法语", "fre": "法语",
     "Spanish": "西班牙语", "es": "西班牙语", "spa": "西班牙语",

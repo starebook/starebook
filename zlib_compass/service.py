@@ -8,6 +8,21 @@ from .config import load_config, normalize_url
 from .fetcher import fetch_page
 from .parser import large_cover, parse_books, parse_categories, parse_category_tree
 
+# Frequently used languages first in the picker; everything else stays in the
+# original alphabetical order.
+LANGUAGE_PRIORITY = ["中文", "繁体字", "英语", "日语", "汉语", "法语"]
+
+
+def sorted_languages(values) -> list[str]:
+    languages = sorted(set(values))
+    return sorted(
+        languages,
+        key=lambda name: (
+            LANGUAGE_PRIORITY.index(name) if name in LANGUAGE_PRIORITY else len(LANGUAGE_PRIORITY),
+            "" if name in LANGUAGE_PRIORITY else name,
+        ),
+    )
+
 
 def build_digest(cfg: dict, force: bool = False) -> dict:
     """Aggregate the first page of every category, sorted by the site's own order=date."""
@@ -179,6 +194,6 @@ def query_books(
             for cid in {b["category_id"] for b in books}
         },
         "formats": sorted({b["format"] for b in all_books if b["format"]}),
-        "languages": sorted({b["language"] for b in all_books if b["language"]}),
+        "languages": sorted_languages(b["language"] for b in all_books if b["language"]),
         "errors": digest["errors"],
     }

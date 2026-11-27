@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import json
 import time
 from datetime import datetime
 
@@ -113,6 +115,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .cat-child input,.cat-parent input,.lang-chip input{margin:0;width:auto;height:auto}
 .cat-child .hint,.cat-parent .hint{margin:0}
 .stats{margin-top:9px;padding:6px 10px;background:#f8fafc;border-radius:6px;color:#475569;font-size:12px}
+.skeleton td{color:var(--muted);padding:18px 8px}
 .to-top{position:fixed;right:22px;bottom:22px;z-index:8;box-shadow:0 4px 16px rgba(15,23,42,.18)}
 .to-top[hidden]{display:none}
 </style></head><body>
@@ -121,8 +124,8 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 <div class="panel">
   <div class="row">
     <span class="hint" style="margin:0">当前地址（点击书名会跳到这个域名）</span>
-    <a class="current-url" id="currentUrl" href="#" target="_blank" rel="noopener">—</a>
-    <span class="badge" id="currentState">未知</span>
+    <a class="current-url" id="currentUrl" href="__SELECTED_URL__" target="_blank" rel="noopener">__SELECTED_URL__</a>
+    <span class="badge badge busy" id="currentState">加载中…</span>
     <span class="hint" id="currentLatency" style="margin:0"></span>
     <button class="ghost mini" id="switchBtn">切换地址</button>
     <button class="mini" id="checkCurrent">检查当前网址</button>
@@ -142,12 +145,12 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <button class="ghost mini refresh-btn" id="refreshBtn" style="margin-left:auto">重新拉取数据</button>
   </div>
   <div class="selected-cats" id="selectedCats" hidden></div>
-  <div class="stats" id="stats">—</div>
+  <div class="stats" id="stats">正在加载书单，请稍候…</div>
   <div class="hint" id="status"></div>
-  <div class="busy-strip" id="loadingStrip" hidden>正在更新书单，请稍候…</div>
+  <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
 </div>
 <div class="panel table-panel">
-  <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"></tbody></table>
+  <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"><tr class="skeleton"><td colspan="6">正在加载书单…</td></tr></tbody></table>
   <div class="pager"><button class="ghost" id="prev">上一页</button><span id="page"></span><button class="ghost" id="next">下一页</button></div>
 </div>
 </main>
@@ -179,7 +182,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
         <button class="ghost mini" id="pickerClose">关闭</button>
       </div>
     </div>
-    <input id="pickerSearch" placeholder="搜索分类名称" hidden style="width:100%;margin-bottom:8px">
+    <input id="pickerSearch" placeholder="搜索分类名称（中文 / English）" hidden style="width:100%;margin-bottom:8px">
     <div class="picker-body" id="pickerBody"></div>
   </div>
 </div>
@@ -206,7 +209,7 @@ let state = {
   applied:{sort:'added',fmt:'',language:'',category:'',keyword:''},
   draftFmts:new Set(), draftLangs:new Set(), draftCats:new Set(),
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
-  pickerKind:null, retrying:false
+  pickerKind:null, retrying:false, busyCount:1, firstLoad:true
 };
 async function api(path, opts={}){const r=await fetch(path,opts);return r.json()}
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -294,7 +297,11 @@ function renderPicker(){
     const counts=d.category_counts||{},needle=$('pickerSearch').value.trim().toLowerCase();
     let html='';
     for(const g of d.category_tree||[]){
-      const kids=(g.children||[]).filter(c=>!needle||c.name.toLowerCase().includes(needle)||g.name.toLowerCase().includes(needle));
+      const parentHit=[g.name,g.zh||''].join(' ').toLowerCase().includes(needle);
+      // Search both the original English name and the Chinese label, at both
+      // parent and child level. A parent match keeps all of its children.
+      const kids=(g.children||[]).filter(c=>!needle||parentHit||
+        [c.name,c.zh||''].join(' ').toLowerCase().includes(needle));
       if(!kids.length)continue;
       const all=g.children||[];
       const picked=all.filter(c=>state.draftCats.has(String(c.id))).length;
@@ -385,10 +392,21 @@ $('refreshBtn').onclick=async()=>{
 };
 
 function renderAddrList(d){
-  const sources=d.sources||[];
-  $('sourceInfo').innerHTML=sources.length
-    ?'公开列表来源：'+sources.map((s,i)=>`<a href="${esc(s)}" target="_blank" rel="noopener">列表 ${i+1}</a>`).join(' · ')+'（可在 config.json 的 sources 修改）'
-    :'公开列表来源：未配置';
+  const sources=d.sources||[],info=d.discover_info||{};
+  const sourceLinks=sources.length
+    ?sources.map((s,i)=>{
+      const hit=(info.sources||[]).find(x=>x.url===s)||{};
+      const updated=hit.updated_at?'更新于 '+String(hit.updated_at).slice(0,10):'更新时间未知';
+      const status=!info.checked_at?'尚未检查':(hit.ok?`发现 ${hit.domains||0} 个`:'获取失败：'+(hit.error||'未知'));
+      return `<a href="${esc(s)}" target="_blank" rel="noopener">列表 ${i+1}</a>（${updated}；${esc(status)}）`;
+    }).join(' · ')
+    :'未配置';
+  const when=info.checked_at?new Date(info.checked_at*1000).toLocaleString('zh-CN',{hour12:false}):'';
+  const summary=info.checked_at
+    ?`<br>本次获取：发现 ${info.found||0} 个地址，新增 ${info.added||0} 个（${when}）`
+    :'<br>尚未获取过，点顶部“从公开列表获取地址”试一次';
+  $('sourceInfo').innerHTML='公开列表来源：'+sourceLinks+summary+
+    '<br>来源是第三方 GitHub README，由维护者决定是否更新，可能长期不变；可手动添加地址，或在 config.json 的 sources 增删来源。';
   const pm=Object.fromEntries(d.probes.map(p=>[p.url,p]));
   const results=(state.allTask&&state.allTask.results)||[];
   const sorted=[...d.pool].sort((a,b)=>{
@@ -422,7 +440,13 @@ function renderAddrList(d){
   });
 }
 async function load(force=false,busyText=''){
-  if(force)setBusy(true,busyText||'正在更新书单（重新抓取数据），请稍候…');
+  // The HTML ships with a visible loading strip for the very first request;
+  // reuse it instead of stacking a second busy token.
+  const showBusy=force||!state.view;
+  if(showBusy){
+    if(state.firstLoad)state.firstLoad=false;else state.busyCount++;
+    setBusy(true,busyText||(force?'正在更新书单（重新抓取数据），请稍候…':'正在加载书单，请稍候…'));
+  }
   try{
     const qs=params();if(force)qs.set('force','1');
     const d=await api('/api/view?'+qs);state.view=d;
@@ -468,7 +492,10 @@ async function load(force=false,busyText=''){
     if(!$('switchModal').hidden)renderAddrList(d);
     updatePickerLabels();
   }finally{
-    if(force)setBusy(false);
+    if(showBusy){
+      state.busyCount=Math.max(0,state.busyCount-1);
+      if(state.busyCount===0)setBusy(false);
+    }
   }
 }
 $('lightbox').onclick=()=>{$('lightbox').hidden=true;$('lightboxImg').src=''};
@@ -528,7 +555,10 @@ $('discover').onclick=async()=>{
   const b=$('discover'),chk=$('checkAll');
   b.disabled=true;chk.disabled=true;b.textContent='获取中…';chk.textContent='获取中禁用';
   try{
-    await api('/api/discover',{method:'POST'});await load();
+    const r=await api('/api/discover',{method:'POST'});
+    if(state.view)state.view.discover_info=r.info;
+    if(!$('switchModal').hidden&&state.view)renderAddrList(state.view);
+    await load();
   }finally{
     b.disabled=false;chk.disabled=false;
     b.textContent='从公开列表获取地址';chk.textContent='检查连通性';
@@ -555,9 +585,22 @@ load();
 </script></body></html>"""
 
 
+def _discover_info() -> dict | None:
+    raw = store.get_meta("discover_info")
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
-    return HTMLResponse(HTML)
+    # Show the current mirror immediately, before the first (potentially slow)
+    # book-list request resolves.
+    selected = html.escape(str(load_config().get("selected", "")), quote=True)
+    return HTMLResponse(HTML.replace("__SELECTED_URL__", selected))
 
 
 @app.get("/api/view")
@@ -587,6 +630,7 @@ def view(
         "probes": probes,
         "proxy": cfg.get("proxy", ""),
         "sources": cfg.get("sources", []),
+        "discover_info": _discover_info(),
         "last_check": last_check,
         "max_books": int(cfg.get("max_books", 500)),
     }
@@ -638,8 +682,8 @@ def update_config(payload: ProxyPayload) -> dict:
 @app.post("/api/discover")
 def discover() -> dict:
     cfg = load_config()
-    added = addresses.discover(cfg)
-    return {"ok": True, "added": added}
+    detail = addresses.discover_detail(cfg)
+    return {"ok": True, **detail}
 
 
 @app.post("/api/address")

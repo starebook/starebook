@@ -40,6 +40,10 @@ def init_db() -> None:
                 note TEXT,
                 checked_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             """
         )
         # Migration: older databases lack the note column.
@@ -111,3 +115,16 @@ def save_probes(results: list[dict]) -> None:
 def list_probes() -> list[dict]:
     with connect() as conn:
         return [dict(row) for row in conn.execute("SELECT * FROM probe_cache")]
+
+
+def set_meta(key: str, value: str) -> None:
+    with connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value)
+        )
+
+
+def get_meta(key: str, default: str | None = None) -> str | None:
+    with connect() as conn:
+        row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
