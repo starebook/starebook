@@ -31,13 +31,34 @@ BAD_HOST_RE = re.compile(
 CHALLENGE_MARKERS = ("checking your browser", "just a moment", "cf-browser-verification")
 
 
-def _describe_exception(exc: Exception) -> str:
+def describe_exception(exc: Exception) -> str:
+    """Turn raw client exceptions into short Chinese explanations for the UI."""
     name = type(exc).__name__
+    text = str(exc).lower()
     if name in ("TimeoutException", "ReadTimeout", "ConnectTimeout", "Timeout"):
-        return "Timeout"
-    if "proxy" in str(exc).lower():
-        return f"代理错误({name})"
-    return name
+        return "连接超时（网络慢或地址不可达）"
+    if name in ("SSLError", "SSLCertVerificationError", "SSLWantReadError",
+                "SSLHandshakeError", "SSLV3AlertCertificateExpired"):
+        return "加密连接失败（SSL 证书异常，可能代理劫持）"
+    if name in ("ProxyError", "ProxyConnectionError"):
+        return "代理不通（请检查本地代理设置）"
+    if name in ("ConnectError", "ConnectionError", "NetworkError", "RemoteDisconnected"):
+        return "网络不通（连接失败）"
+    if name in ("RemoteProtocolError", "ProtocolError", "BadStatusLine"):
+        return "服务器提前断开连接"
+    if name in ("TooManyRedirects",):
+        return "跳转过多（地址配置异常）"
+    if name in ("DecodingError", "ChunkedEncodingError", "ContentDecodingError"):
+        return "响应内容异常"
+    if "ssl" in text or "certificate" in text:
+        return "加密连接失败（SSL 证书异常）"
+    if "proxy" in text:
+        return "代理不通（请检查本地代理设置）"
+    if "timed out" in text or "timeout" in text:
+        return "连接超时（网络慢或地址不可达）"
+    if "connection" in text or "connect" in text:
+        return "网络不通（连接失败）"
+    return f"连接异常（{name}）"
 
 
 def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> dict:
@@ -95,7 +116,7 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
             result["note"] = "正常"
     except Exception as exc:  # network errors, TLS, timeout
         result["latency_ms"] = int((time.perf_counter() - started) * 1000)
-        result["note"] = _describe_exception(exc)
+        result["note"] = describe_exception(exc)
     return result
 
 

@@ -52,12 +52,12 @@ main{max-width:1200px;margin:18px auto;padding:0 20px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
 .filter-panel{position:sticky;top:47px;z-index:5;box-shadow:0 3px 12px rgba(15,23,42,.08)}
 .table-panel{padding-top:4px}
-.selected-cats{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;max-height:76px;overflow:auto}
+.selected-cats{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;max-height:96px;overflow:auto}
 .selected-cats[hidden]{display:none}
 .selcat{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:11px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:12px;white-space:nowrap}
 .selcat b{cursor:pointer;font-weight:600;color:#60a5fa}
 .selcat b:hover{color:#dc2626}
-.busy-strip{display:none;margin-top:9px;padding:7px 11px;border-radius:6px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:13px;font-weight:600}
+.busy-strip{display:block;margin-top:9px;padding:7px 11px;border-radius:6px;background:#eff6ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:13px;font-weight:600}
 .busy-strip[hidden]{display:none}
 .busy-strip::after{content:'';display:inline-block;width:8px;height:8px;margin-left:8px;border-radius:50%;background:#2563eb;animation:pulse 1s infinite}
 @keyframes pulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
@@ -76,7 +76,10 @@ th{color:var(--muted);font-weight:500;font-size:12px}tr:hover{background:#f9fafb
 a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
 .pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:12px}
 .hint{color:var(--muted);font-size:12px;margin-top:8px}
-.current-url{font-family:ui-monospace,Menlo,monospace;font-size:18px;font-weight:600;color:var(--blue);word-break:break-all}
+.current-url{font-family:ui-monospace,Menlo,monospace;font-size:18px;font-weight:600;color:var(--blue);word-break:break-all;text-decoration:none}
+.current-url:hover{text-decoration:underline}
+.refresh-btn{background:#fff;border-color:#f59e0b;color:#b45309}
+.refresh-btn:hover{background:#fffbeb}
 .badge{font-size:12px;padding:2px 9px;border-radius:12px;background:#f1f5f9;color:var(--muted)}
 .badge.ok{background:#dcfce7;color:var(--green)}.badge.bad{background:#fee2e2;color:var(--red)}.badge.busy{background:#dbeafe;color:var(--blue)}
 .modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;z-index:20;padding:20px}
@@ -118,7 +121,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 <div class="panel">
   <div class="row">
     <span class="hint" style="margin:0">当前地址（点击书名会跳到这个域名）</span>
-    <span class="current-url" id="currentUrl">—</span>
+    <a class="current-url" id="currentUrl" href="#" target="_blank" rel="noopener">—</a>
     <span class="badge" id="currentState">未知</span>
     <span class="hint" id="currentLatency" style="margin:0"></span>
     <button class="ghost mini" id="switchBtn">切换地址</button>
@@ -136,7 +139,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <input id="keyword" placeholder="书名 / 作者关键词" size="22">
     <button class="mini" id="searchBtn">搜索</button>
     <button class="ghost mini" id="resetBtn">重置</button>
-    <button class="ghost mini" id="refreshBtn">重新拉取数据</button>
+    <button class="ghost mini refresh-btn" id="refreshBtn" style="margin-left:auto">重新拉取数据</button>
   </div>
   <div class="selected-cats" id="selectedCats" hidden></div>
   <div class="stats" id="stats">—</div>
@@ -161,6 +164,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
       </div>
     </div>
     <div class="switch-status" id="allCheckStatus"></div>
+    <div class="hint" id="sourceInfo" style="padding:5px 18px 0"></div>
     <div id="addressList" class="switch-body"></div>
   </div>
 </div>
@@ -202,7 +206,7 @@ let state = {
   applied:{sort:'added',fmt:'',language:'',category:'',keyword:''},
   draftFmts:new Set(), draftLangs:new Set(), draftCats:new Set(),
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
-  pickerKind:null
+  pickerKind:null, retrying:false
 };
 async function api(path, opts={}){const r=await fetch(path,opts);return r.json()}
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -214,6 +218,11 @@ function setBusy(on,text){
   if(text)$('loadingStrip').textContent=text;
   $('refreshBtn').disabled=on;
   $('searchBtn').disabled=on;
+  const retry=$('retryBtn');
+  if(retry){
+    retry.disabled=on;
+    retry.textContent=on?'重试中…':'重试抓取';
+  }
 }
 function normalizeDraftCats(){
   for(const g of (state.view&&state.view.category_tree)||[]){
@@ -222,6 +231,15 @@ function normalizeDraftCats(){
     if(kids.every(id=>state.draftCats.has(id)))state.draftCats.add(String(g.id));
     else state.draftCats.delete(String(g.id));
   }
+}
+function catFamily(id){
+  // Removing a parent chip must remove its children too, otherwise the
+  // backend still expands the parent and the list looks unchanged.
+  const out=new Set([String(id)]);
+  for(const g of (state.view&&state.view.category_tree)||[]){
+    if(String(g.id)===String(id))(g.children||[]).forEach(c=>out.add(String(c.id)));
+  }
+  return out;
 }
 function renderSelectedCats(){
   const ids=[...new Set((state.applied.category||'').split(',').filter(Boolean))];
@@ -233,12 +251,17 @@ function renderSelectedCats(){
     for(const c of g.children||[])names.set(String(c.id),c.zh||c.name);
   }
   box.hidden=false;
+  // Keep 清空 next to the label so it is always visible even when the chip
+  // list needs its own scrollbar.
   box.innerHTML='<span class="hint" style="margin:0">已选分类（'+ids.length+'）：</span>'+
-    ids.map(id=>`<span class="selcat">${esc(names.get(id)||id)}<b data-del="${esc(id)}" title="移除">×</b></span>`).join('')+
-    '<button class="ghost mini" id="clearCats">清空</button>';
+    '<button class="ghost mini" id="clearCats">清空</button>'+
+    ids.map(id=>`<span class="selcat">${esc(names.get(id)||id)}<b data-del="${esc(id)}" title="移除">×</b></span>`).join('');
   box.querySelectorAll('b[data-del]').forEach(b=>b.onclick=()=>{
-    const id=b.dataset.del;state.draftCats.delete(id);
-    state.applied.category=[...state.draftCats].join(',');applySearch();
+    catFamily(b.dataset.del).forEach(id=>state.draftCats.delete(id));
+    // A half-selected parent must lose its own id too, otherwise the backend
+    // expands it back to every child and the list looks unchanged.
+    normalizeDraftCats();
+    applySearch();  // refresh immediately; no extra "搜索" click needed
   });
   $('clearCats').onclick=()=>{state.draftCats.clear();applySearch()};
 }
@@ -356,11 +379,16 @@ $('resetBtn').onclick=()=>{
 };
 $('refreshBtn').onclick=async()=>{
   const b=$('refreshBtn');b.disabled=true;b.textContent='拉取中…';
-  await api('/api/refresh?force=1',{method:'POST'});await load(true);
+  await api('/api/refresh?force=1',{method:'POST'});
+  await load(true,'正在重新拉取数据，请稍候…');
   b.disabled=false;b.textContent='重新拉取数据';
 };
 
 function renderAddrList(d){
+  const sources=d.sources||[];
+  $('sourceInfo').innerHTML=sources.length
+    ?'公开列表来源：'+sources.map((s,i)=>`<a href="${esc(s)}" target="_blank" rel="noopener">列表 ${i+1}</a>`).join(' · ')+'（可在 config.json 的 sources 修改）'
+    :'公开列表来源：未配置';
   const pm=Object.fromEntries(d.probes.map(p=>[p.url,p]));
   const results=(state.allTask&&state.allTask.results)||[];
   const sorted=[...d.pool].sort((a,b)=>{
@@ -390,11 +418,11 @@ function renderAddrList(d){
     // Close the dialog first; the visible busy strip on the list tells the
     // user that the new mirror is still being fetched.
     $('switchModal').hidden=true;
-    await load(true);
+    await load(true,'地址已切换，正在重新拉取数据…');
   });
 }
-async function load(force=false){
-  if(force)setBusy(true,'正在更新书单（重新抓取数据），请稍候…');
+async function load(force=false,busyText=''){
+  if(force)setBusy(true,busyText||'正在更新书单（重新抓取数据），请稍候…');
   try{
     const qs=params();if(force)qs.set('force','1');
     const d=await api('/api/view?'+qs);state.view=d;
@@ -402,6 +430,7 @@ async function load(force=false){
     if(!state.currentTask){
       const cur=(d.probes||[]).find(p=>p.url===d.selected),st=stateOf(cur);
       $('currentUrl').textContent=d.selected;
+      $('currentUrl').href=d.selected;
       $('currentState').textContent=st.label;
       $('currentState').className='badge '+(st.cls==='badge'?'':st.cls);
       $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
@@ -409,7 +438,7 @@ async function load(force=false){
     if(!$('proxy').value)$('proxy').value=d.proxy||'';
     $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本`;
     $('books').innerHTML=d.items.map(b=>`<tr>
-      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover)}" loading="lazy" title="点击查看大图，再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
       <td>${b.category_zh?`${esc(b.category_zh)}<div class="hint">${esc(b.category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
     document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
       await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
@@ -421,11 +450,19 @@ async function load(force=false){
       $('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false;
     });
     $('page').textContent=`第 ${d.page} / ${d.pages} 页，共 ${d.total} 本`;
-    $('status').innerHTML=d.errors.length
-      ?`抓取失败：${esc(d.errors.join('；'))}<br>地址可能是临时波动，可点右侧按钮重试。<button class="mini" id="retryBtn" style="margin-top:6px">重试抓取</button>`
+    const errors=d.errors||[];
+    $('status').innerHTML=errors.length
+      ?(d.total>0
+        ?`部分分类抓取失败（${errors.length} 项），下方显示其余 ${d.total} 本：${esc(errors.join('；'))}`
+        :`抓取失败：${esc(errors.join('；'))}`)
+        +'<br>地址可能是临时波动，可重试。<button class="mini" id="retryBtn" style="margin-top:6px">重试抓取</button>'
       :'';
-    if(d.errors.length)$('retryBtn').onclick=()=>{
-      const b=$('retryBtn');b.disabled=true;b.textContent='重试中…';load(true);
+    if(errors.length)$('retryBtn').onclick=()=>{
+      // One retry at a time: the button stays disabled until the forced
+      // refresh finishes, and the busy strip explains what is happening.
+      if(state.retrying)return;
+      state.retrying=true;
+      load(true,'正在重试抓取，请稍候…').finally(()=>{state.retrying=false});
     };
     renderSelectedCats();
     if(!$('switchModal').hidden)renderAddrList(d);
@@ -510,8 +547,8 @@ $('add').onclick=async()=>{
 };
 $('remove').onclick=async()=>{await api('/api/address/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:state.view&&state.view.selected})});await load(true)};
 $('saveProxy').onclick=async()=>{await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({proxy:$('proxy').value.trim()})});await load()};
-$('prev').onclick=()=>{state.page=Math.max(1,state.page-1);load()};
-$('next').onclick=()=>{state.page++;load()};
+$('prev').onclick=()=>{state.page=Math.max(1,state.page-1);load();window.scrollTo({top:0,behavior:'smooth'})};
+$('next').onclick=()=>{state.page++;load();window.scrollTo({top:0,behavior:'smooth'})};
 window.addEventListener('scroll',()=>{$('toTop').hidden=window.scrollY<200});
 $('toTop').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});
 load();
@@ -549,6 +586,7 @@ def view(
         "pool": [item["url"] for item in cfg.get("pool", [])],
         "probes": probes,
         "proxy": cfg.get("proxy", ""),
+        "sources": cfg.get("sources", []),
         "last_check": last_check,
         "max_books": int(cfg.get("max_books", 500)),
     }

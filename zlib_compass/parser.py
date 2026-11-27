@@ -82,6 +82,18 @@ def parse_category_tree(html: str) -> list[dict]:
             for c in parse_categories(html)]
 
 
+def large_cover(url: str) -> str:
+    """Upgrade the site's 100px thumbnail URL to its 600px variant.
+
+    The public cover CDN exposes the same image under covers100 / covers200 /
+    covers300 / covers600 / covers1000. Only rewrite real cover paths; the
+    site's local placeholder must be left alone.
+    """
+    if not url or "/covers100/" not in url:
+        return url
+    return url.replace("/covers100/", "/covers600/", 1)
+
+
 def _clean_title(raw: str, authors: list[str]) -> str:
     title = raw
     for noise in NOISE:
@@ -217,6 +229,7 @@ def parse_books(html: str, base_url: str, category: dict, limit: int = 30) -> li
                 "category_zh": i18n.translate(category["name"]),
                 "category_id": category["id"],
                 "cover": cover,
+                "cover_large": large_cover(cover),
                 "global_id": global_id,
                 "added_rank": index + 1,
                 "path": href if href.startswith("/") else "/" + href.lstrip("/"),

@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from zlib_compass.parser import parse_books, parse_categories
+from zlib_compass.addresses import describe_exception
+from zlib_compass.parser import large_cover, parse_books, parse_categories
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -64,3 +65,16 @@ def test_cover_and_category_zh():
     books = parse_books(html, "https://a.test", {"id": 40, "name": "Architecture"})
     assert books[0]["cover"] == "https://cdn.example/cover.jpg"
     assert books[0]["category_zh"] == "建筑"
+
+
+def test_large_cover_upgrades_only_real_cover_paths():
+    small = "https://cdn.test/covers100/collections/userbooks/abc.jpg"
+    assert large_cover(small) == small.replace("covers100", "covers600")
+    placeholder = "https://site.test/img/cover-not-exists.png"
+    assert large_cover(placeholder) == placeholder
+
+
+def test_network_errors_are_explained_in_chinese():
+    assert "网络不通" in describe_exception(ConnectionError("Connection refused"))
+    assert "加密连接" in describe_exception(Exception("SSLError"))
+    assert "超时" in describe_exception(TimeoutError("timed out"))

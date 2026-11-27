@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import i18n, store
+from . import addresses, i18n, store
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
-from .parser import parse_books, parse_categories, parse_category_tree
+from .parser import large_cover, parse_books, parse_categories, parse_category_tree
 
 
 def build_digest(cfg: dict, force: bool = False) -> dict:
@@ -30,12 +30,10 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     try:
         categories_html = fetch_page(base + "/categories", cfg, force)
     except Exception as exc:
-        detail = str(exc).strip() or type(exc).__name__
-        if len(detail) > 90:
-            detail = detail[:90] + "…"
+        detail = addresses.describe_exception(exc)
         return {
             "base": base, "categories": [], "books": [],
-            "errors": [f"分类页获取失败（地址连通，但抓取失败）: {detail}"],
+            "errors": [f"分类页获取失败（地址连通，但抓取失败）：{detail}"],
         }
 
     all_categories = parse_categories(categories_html)
@@ -60,7 +58,7 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
             try:
                 items = future.result()
             except Exception as exc:
-                errors.append(f"{cat['name']}: {str(exc).strip() or type(exc).__name__}")
+                errors.append(f"{cat['name']}：{addresses.describe_exception(exc)}")
                 continue
             for item in items:
                 if item["book_key"] not in seen:
@@ -110,6 +108,7 @@ def query_books(
     for book in all_books:
         book["language"] = i18n.translate_language(book.get("language", ""))
         book["category_zh"] = i18n.translate(book.get("category", "")) or book.get("category_zh", "")
+        book["cover_large"] = large_cover(book.get("cover", ""))
     category_tree = []
     for node in digest.get("category_tree", []):
         item = dict(node)
