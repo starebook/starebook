@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.db
+.env
+secrets/
+*cookies*
+*credential*
+config.json
+.tmp-home/
+.DS_Store
