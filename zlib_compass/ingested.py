@@ -1,4 +1,4 @@
-"""Local first-seen book registry ("入库时间").
+"""Local first-seen registry: powers the "新" badge only.
 
 This is deliberately NOT a source-site update time. A book is registered the
 first time it appears in the local aggregated pool; the timestamp is written
@@ -6,18 +6,19 @@ once and never updated. Switching mirrors clears digest caches but leaves this
 table untouched, because ``book_key`` is the hash inside ``/book/<hash>/`` and
 is identical across domains.
 
-Two extras:
-- a one-time baseline: everything already in the pool on the first run is
-  marked ``baseline=1`` and shown as "历史收录" instead of a made-up date;
-- a lightweight "新" badge for genuinely new, non-baseline books whose
-  first_seen_at falls inside a configurable display window. The window only
-  decides when the badge disappears - it never filters, sorts or truncates.
+There is no "入库时间" column and no ingest-time sort on purpose: one fetch
+registers ~500 books within the same instant, so ingest timestamps are all
+identical and sorting by them degenerates into the raw fetch order. Only the
+badge carries real signal.
+
+A one-time baseline marks everything already in the pool on first run, so those
+books never get a badge. The badge window only decides when the badge
+disappears - it never filters, sorts or truncates.
 """
 
 from __future__ import annotations
 
 import time
-from datetime import date, datetime
 
 from . import store
 
@@ -32,27 +33,8 @@ def badge_hours(cfg: dict) -> float:
         return DEFAULT_BADGE_HOURS
 
 
-def relative_label(ts: float | None, baseline: bool, now: float | None = None) -> str:
-    """'历史收录' / '今天' / '3 天前' / '11-27' (or '2025-11-27')."""
-    if baseline or not ts:
-        return "历史收录"
-    now = time.time() if now is None else now
-    seen = date.fromtimestamp(ts)
-    today = date.fromtimestamp(now)
-    days = (today - seen).days
-    if days <= 0:
-        return "今天"
-    if days == 1:
-        return "昨天"
-    if days < 7:
-        return f"{days} 天前"
-    if seen.year == today.year:
-        return seen.strftime("%m-%d")
-    return seen.strftime("%Y-%m-%d")
-
-
 def annotate(books: list[dict], cfg: dict, now: float | None = None) -> dict:
-    """Register every book in the pool and attach display fields in place.
+    """Register every book in the pool and attach ``is_new`` in place.
 
     Returns a small summary for the stats line. Registration is a no-op for
     keys already present, so calling this on every request is cheap and safe.
@@ -80,16 +62,12 @@ def annotate(books: list[dict], cfg: dict, now: float | None = None) -> dict:
         if not rec:
             book["ingested_at"] = None
             book["ingested_baseline"] = False
-            book["ingested_label"] = "—"
-            book["ingested_exact"] = ""
             book["is_new"] = False
             continue
         baseline = rec["baseline"]
         ts = rec["first_seen_at"]
         book["ingested_at"] = None if baseline else ts
         book["ingested_baseline"] = baseline
-        book["ingested_label"] = relative_label(ts, baseline, now)
-        book["ingested_exact"] = "" if baseline else exact_time(ts)
         # Only non-baseline books inside the window get the badge. A book that
         # leaves the pool and comes back keeps its original first_seen_at, so
         # it can never be re-badged as new. No lower bound on (now - ts):
@@ -98,18 +76,3 @@ def annotate(books: list[dict], cfg: dict, now: float | None = None) -> dict:
         # backwards between requests.
         book["is_new"] = bool(not baseline and (now - ts) <= window)
     return {"new_total": sum(1 for b in books if b.get("is_new"))}
-
-
-def sort_key(book: dict):
-    """Newest ingestions first; baseline (unknown real date) always last."""
-    return (
-        0 if book.get("ingested_baseline") else 1,
-        book.get("ingested_at") or 0,
-        book.get("global_id") or 0,
-    )
-
-
-def exact_time(ts: float | None) -> str:
-    if not ts:
-        return ""
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")

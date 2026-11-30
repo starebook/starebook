@@ -1,4 +1,9 @@
-"""v1.2 stage 1: local first-seen registry, "入库时间" and the "新" badge.
+"""v1.2: local first-seen registry, powering the "新" badge only.
+
+There is no 入库时间 column and no ingest-time sort by design: a single fetch
+registers the whole pool within the same instant, so those timestamps carry no
+ordering information (measured: 500 rows, one distinct timestamp). Only the
+badge carries real signal. These tests lock that in.
 
 All tests use the isolated temp DB from tests/conftest.py, never the user's
 real ~/.config/zlib-compass/state.db.
@@ -49,11 +54,26 @@ def test_register_is_idempotent_and_never_overwrites():
     assert "c" in store.ingested_map(["a", "b", "c"])
 
 
+def test_forget_ingested_supports_local_demo():
+    """The demo-new command forgets rows so the badge can be exercised today."""
+    now = time.time()
+    seed("a", now - 60)
+    seed("b", now - 60)
+    assert store.forget_ingested(["a", "missing"]) == 1
+    assert set(store.ingested_map(["a", "b"])) == {"b"}
+    # The one-time baseline marker must survive, otherwise the next request
+    # would silently re-baseline everything and no badge would ever show.
+    assert store.get_meta(ingested.BASELINE_META_KEY) == "1"
+    pool = books("a")
+    ingested.annotate(pool, {}, now=now)
+    assert pool[0]["ingested_baseline"] is False
+    assert pool[0]["is_new"] is True
+
+
 def test_baseline_written_once_for_the_initial_pool():
     pool = books("a", "b", "c")
     ingested.annotate(pool, {"ingest_badge_hours": 24})
     assert all(b["ingested_baseline"] for b in pool)
-    assert all(b["ingested_label"] == "历史收录" for b in pool)
     assert all(not b["is_new"] for b in pool)
     assert store.get_meta(ingested.BASELINE_META_KEY) == "1"
 
@@ -64,7 +84,6 @@ def test_baseline_written_once_for_the_initial_pool():
     assert by_key["a"]["ingested_baseline"] is True
     assert by_key["d"]["ingested_baseline"] is False
     assert by_key["d"]["is_new"] is True
-    assert by_key["d"]["ingested_label"] == "今天"
     assert stats["new_total"] == 1
 
 
@@ -87,7 +106,7 @@ def test_delete_digest_cache_does_not_touch_ingested():
     assert set(rec) == {"a", "b"} and rec["a"]["baseline"]
 
 
-# --- badge window and labels ----------------------------------------------
+# --- badge window ---------------------------------------------------------
 
 def test_badge_window_only_controls_the_badge():
     now = time.time()
@@ -98,10 +117,8 @@ def test_badge_window_only_controls_the_badge():
     ingested.annotate(pool, {"ingest_badge_hours": 24}, now=now)
     by_key = {b["book_key"]: b for b in pool}
     assert by_key["fresh"]["is_new"] is True
-    assert by_key["old"]["is_new"] is False
-    assert by_key["old"]["ingested_label"] == "昨天"  # still shows a real date
-    assert by_key["legacy"]["is_new"] is False        # baseline never badged
-    assert by_key["legacy"]["ingested_label"] == "历史收录"
+    assert by_key["old"]["is_new"] is False       # aged out of the window
+    assert by_key["legacy"]["is_new"] is False    # baseline never badged
     # The window must not filter anything out.
     assert len(pool) == 3
 
@@ -118,22 +135,7 @@ def test_badge_hours_configurable_and_invalid_falls_back():
     assert ingested.badge_hours({"ingest_badge_hours": -5}) == 0.0
 
 
-def test_relative_labels():
-    now = time.time()
-    today = ingested.relative_label(now, False, now)
-    assert today == "今天"
-    assert ingested.relative_label(now - 3 * 86400, False, now) == "3 天前"
-    assert ingested.relative_label(now, True, now) == "历史收录"
-    assert ingested.relative_label(None, False, now) == "历史收录"
-    # Older than a week falls back to an explicit calendar date.
-    stamp = time.time() - 40 * 86400
-    label = ingested.relative_label(stamp, False, stamp)
-    assert label == "今天"  # relative to its own "now"
-    older = ingested.relative_label(stamp, False, now)
-    assert "-" in older and "天" not in older
-
-
-# --- service layer: sorting and address switching -------------------------
+# --- service layer --------------------------------------------------------
 
 def fake_digest(base, keys):
     return {
@@ -148,45 +150,49 @@ def fake_digest(base, keys):
     }
 
 
-def test_sort_by_ingested_puts_new_books_first(monkeypatch):
+def _patch(monkeypatch, digest):
+    monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: digest)
+    monkeypatch.setattr(service.subcat, "get_map", lambda b, cfg: {})
+    monkeypatch.setattr(store, "clicked_keys", lambda: set())
+
+
+def test_default_sort_untouched_and_badge_count(monkeypatch):
     now = time.time()
     seed("a", now - 100, baseline=True)
     seed("b", now - 10)
     seed("c", now - 5)
-    digest = fake_digest("https://a.test", ["a", "b", "c"])
-    monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: digest)
-    monkeypatch.setattr(service.subcat, "get_map", lambda b, cfg: {})
-    monkeypatch.setattr(store, "clicked_keys", lambda: set())
+    _patch(monkeypatch, fake_digest("https://a.test", ["a", "b", "c"]))
     cfg = {"max_books": 100, "page_size": 20, "ingest_badge_hours": 24}
-    r = service.query_books(cfg, sort="ingested")
-    assert [b["book_key"] for b in r["items"]] == ["c", "b", "a"]
+    r = service.query_books(cfg)
+    assert r["sort"] == "added"
+    assert [b["book_key"] for b in r["items"]] == ["c", "b", "a"]  # global_id desc
     assert r["ingested_new_total"] == 2
     assert r["ingested_badge_hours"] == 24
-    # Default sort is untouched.
-    added = service.query_books(cfg)
-    assert added["sort"] == "added"
-    assert [b["book_key"] for b in added["items"]][0] == "c"  # highest global_id
+    # The removed 入库时间 column must not linger in the payload.
+    assert "ingested_label" not in r["items"][0]
+    assert "ingested_exact" not in r["items"][0]
+
+
+def test_no_ingest_sort_option_falls_back_to_default(monkeypatch):
+    """A stale UI/bookmark passing sort=ingested must not crash or reorder."""
+    _patch(monkeypatch, fake_digest("https://a.test", ["a", "b", "c"]))
+    cfg = {"max_books": 100, "page_size": 20}
+    r = service.query_books(cfg, sort="ingested")
+    assert [b["book_key"] for b in r["items"]] == ["c", "b", "a"]
 
 
 def test_switching_address_never_rebadges_existing_books(monkeypatch):
-    """The core guarantee the user asked for: 切址不影响入库时间/新收录角标."""
+    """The core guarantee the user asked for: 切址不影响新收录角标."""
     now = time.time()
-    digest_a = fake_digest("https://a.test", ["a", "b"])
-    current = {"d": digest_a}
-
-    def build(cfg, force=False):
-        return current["d"]
-
-    monkeypatch.setattr(service, "build_digest", build)
+    current = {"d": fake_digest("https://a.test", ["a", "b"])}
+    monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: current["d"])
     monkeypatch.setattr(service.subcat, "get_map", lambda b, cfg: {})
     monkeypatch.setattr(store, "clicked_keys", lambda: set())
     cfg = {"max_books": 100, "page_size": 20, "ingest_badge_hours": 24}
 
     # First run on mirror A: everything is historical baseline.
     first = service.query_books(cfg)
-    assert {b["book_key"]: b["ingested_label"] for b in first["items"]} == {
-        "a": "历史收录", "b": "历史收录",
-    }
+    assert all(b["ingested_baseline"] and not b["is_new"] for b in first["items"])
 
     # A genuinely new arrival on A gets a precise timestamp and a badge.
     seed("a", now - 7200)  # pretend "a" was first seen 2h ago, not baseline
@@ -204,8 +210,8 @@ def test_switching_address_never_rebadges_existing_books(monkeypatch):
     current["d"] = fake_digest("https://b.test", ["a", "b", "c", "d"])
     on_b = service.query_books(cfg)
     by_key = {b["book_key"]: b for b in on_b["items"]}
-    assert by_key["a"]["ingested_at"] == a_at       # unchanged, not re-badged
-    assert by_key["a"]["is_new"] is True            # still genuinely new
-    assert by_key["b"]["ingested_label"] == "历史收录"  # old book stays old
-    assert by_key["d"]["is_new"] is True            # truly unseen book is new
+    assert by_key["a"]["ingested_at"] == a_at   # unchanged, not re-badged
+    assert by_key["a"]["is_new"] is True        # still genuinely new
+    assert by_key["b"]["ingested_baseline"] is True  # old book stays old
+    assert by_key["d"]["is_new"] is True        # truly unseen book is new
     assert on_b["ingested_new_total"] == 3

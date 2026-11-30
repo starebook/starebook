@@ -221,3 +221,25 @@ def ingested_map(book_keys: list[str]) -> dict[str, dict]:
                 "baseline": bool(row["baseline"]),
             }
     return result
+
+
+def forget_ingested(book_keys: list[str]) -> int:
+    """Delete registry rows so the next request re-registers them as new.
+
+    Local demo helper only. The one-time baseline marker is deliberately left
+    alone, otherwise a wipe would just re-baseline the whole pool and no badge
+    would ever appear.
+    """
+    keys = list(dict.fromkeys(k for k in book_keys if k))
+    if not keys:
+        return 0
+    removed = 0
+    for start in range(0, len(keys), 400):
+        chunk = keys[start : start + 400]
+        marks = ",".join("?" for _ in chunk)
+        with connect() as conn:
+            removed += conn.execute(
+                f"SELECT COUNT(*) FROM ingested WHERE book_key IN ({marks})", chunk
+            ).fetchone()[0]
+            conn.execute(f"DELETE FROM ingested WHERE book_key IN ({marks})", chunk)
+    return removed

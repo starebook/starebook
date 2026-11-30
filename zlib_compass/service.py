@@ -310,12 +310,10 @@ def query_books(
     #   This is the only key that gives a true global "newest added" across
     #   categories; category-local added_rank cannot be compared across feeds.
     # - published: the year shown on the source card, then newest id first.
-    # - ingested: local first-seen time (baseline books with an unknown real
-    #   date sort last), tie-broken by newest global id.
+    # There is intentionally no ingest-time sort: one fetch stamps the whole
+    # pool with the same first_seen_at, so it would collapse into fetch order.
     if sort == "published":
         books.sort(key=lambda b: (b.get("year") or 0, b.get("global_id", 0)), reverse=True)
-    elif sort == "ingested":
-        books.sort(key=ingested.sort_key, reverse=True)
     else:
         books.sort(key=lambda b: b.get("global_id", 0), reverse=True)
 
