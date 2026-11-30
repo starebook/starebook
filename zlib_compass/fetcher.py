@@ -21,6 +21,25 @@ HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
+# The mirror answers HTTP 200 with a short plain-text body when it throttles:
+# "Too many requests from your IP ... Err #ipd3". Without this check the body
+# parses to zero books and the panel looks like "the site has no books".
+RATE_LIMIT_MARKERS = (
+    "too many requests",
+    "err #ipd",
+    "rate limit",
+    "请求过多",
+)
+
+
+class RateLimited(RuntimeError):
+    """The mirror is throttling this IP. Retrying immediately makes it worse."""
+
+
+def is_rate_limited(html: str) -> bool:
+    lowered = html[:2000].lower()
+    return any(marker in lowered for marker in RATE_LIMIT_MARKERS)
+
 
 def proxy_kwargs(cfg: dict) -> dict:
     proxy = effective_proxy(cfg)
@@ -80,6 +99,9 @@ def fetch_page(
     lowered = html.lower()
     if "checking your browser" in lowered or "just a moment" in lowered:
         raise RuntimeError("浏览器验证页：站点要求 JS 挑战，请在浏览器中打开后再试")
+    if is_rate_limited(html):
+        # Never cache it: a throttled body would be replayed for the whole TTL.
+        raise RateLimited("站点限流：本 IP 请求过多，请稍后重试或切换地址")
     if cache_html:
         store.set_cache(cache_key, html)
     return html

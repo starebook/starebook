@@ -37,6 +37,9 @@ def describe_exception(exc: Exception) -> str:
     """Turn raw client exceptions into short Chinese explanations for the UI."""
     name = type(exc).__name__
     text = str(exc).lower()
+    if name == "RateLimited":
+        # Already a complete Chinese sentence written by the fetcher.
+        return str(exc)
     if name in ("TimeoutException", "ReadTimeout", "ConnectTimeout", "Timeout"):
         return "连接超时（网络慢或地址不可达）"
     if name in ("SSLError", "SSLCertVerificationError", "SSLWantReadError",

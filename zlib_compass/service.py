@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import math
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import addresses, i18n, ingested, store, subcat, zh_channel
@@ -93,6 +95,95 @@ def select_books(
     return chosen
 
 
+LAST_GOOD_PREFIX = "digest:lastgood:"
+# A last-good digest is kept far longer than the normal cache TTL on purpose:
+# a degraded fetch must be able to fall back to readable data even after the
+# user left the panel open for a whole day.
+LAST_GOOD_TTL = 7 * 86400
+
+
+def _last_good_key(base: str) -> str:
+    return f"{LAST_GOOD_PREFIX}{base}"
+
+
+def _last_good(base: str) -> dict | None:
+    raw = store.get_cache(_last_good_key(base), LAST_GOOD_TTL)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return data if data.get("books") else None
+
+
+def seed_last_good_from_cache(row: tuple[str, str, float] | None = None) -> bool:
+    """Keep the current book list across the cache-schema upgrade.
+
+    The startup purge deletes old digest entries; without this, a user whose
+    IP is being throttled at that exact moment would open the panel to an empty
+    list. Copying the newest existing digest into the last-good slot means the
+    first degraded fetch after the upgrade still has something to show.
+    ``row`` is read before the purge by the caller.
+    """
+    found = row if row is not None else store.latest_cache("digest:")
+    if not found:
+        return False
+    key, payload, fetched = found
+    if ":zh:" in key or ":lastgood:" in key:
+        return False
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return False
+    if not data.get("books") or not data.get("base"):
+        return False
+    data.setdefault("fetched_at", fetched)
+    store.set_cache(_last_good_key(data["base"]), json.dumps(data, ensure_ascii=False))
+    return True
+
+
+def _fallback_digest(base: str, max_books: int, errors: list[str], attempts: int) -> dict:
+    """Return the last complete pool instead of an empty list.
+
+    Why this exists: a forced refresh that trips the anti-bot layer returns a
+    page with zero book cards for every class. That used to be rendered as an
+    empty table (the user then had to click 搜索 to get the old data back from
+    the still-valid digest cache). Serving the previous pool plus an explicit
+    warning is both truthful and usable.
+    """
+    last = _last_good(base)
+    if not last:
+        return {
+            "base": base, "categories": [], "books": [], "errors": errors,
+            "category_tree": [], "parent_total": 0, "parent_covered": 0,
+            "notes": [], "stale": False, "fetched_at": None,
+            "attempted_at": time.time(), "attempted_books": attempts,
+        }
+    books = last.get("books", [])[:max_books]
+    stamp = last.get("fetched_at")
+    when = time.strftime("%m-%d %H:%M", time.localtime(stamp)) if stamp else "上次"
+    if attempts:
+        reason = f"本次抓取只拿到 {attempts} 本（上次 {len(last.get('books', []))} 本），已保留上次结果（{when}）。"
+    else:
+        reason = f"本次抓取没有拿到任何书，已保留上次结果（{when}）。"
+    return {
+        **last,
+        "base": base,
+        "books": books,
+        # Cause first: the actionable line ("站点限流…") is what the user can
+        # act on; the "kept the previous result" line is the consequence.
+        "errors": [e for e in errors if e] + [reason],
+        "parent_covered": len({b["category_id"] for b in books}),
+        "stale": True,
+        # Notes from the previous successful fetch are stale by definition; the
+        # current attempt's notes were folded into `errors` above.
+        "notes": [],
+        "attempted_at": time.time(),
+        "attempted_books": attempts,
+    }
+
+
 def build_digest(cfg: dict, force: bool = False) -> dict:
     """Aggregate the newest books from every top-level category.
 
@@ -107,7 +198,10 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     # 1900 reachable books) must not keep serving the old 500-book aggregate
     # for another 30 minutes, and a per-cap key also means switching the cap
     # back and forth never returns a stale slice.
-    digest_cache_key = f"digest:v3:{base}:{max_books}"
+    # v4: the digest now carries a single global ``fetched_at`` and a degraded
+    # fetch falls back to the last complete pool. Older entries have neither,
+    # so a v3 hit would render a blank "when was this fetched" line.
+    digest_cache_key = f"digest:v4:{base}:{max_books}"
     if not force:
         ttl = int(cfg.get("cache_minutes", 30)) * 60
         cached = store.get_cache(digest_cache_key, ttl)
@@ -123,19 +217,27 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
         categories_html = fetch_page(base + "/categories", cfg, force)
     except Exception as exc:
         detail = addresses.describe_exception(exc)
-        return {
-            "base": base, "categories": [], "books": [], "errors":
-            [f"分类页获取失败（地址连通，但抓取失败）：{detail}"],
-            "category_tree": [], "parent_total": 0, "parent_covered": 0,
-        }
+        return _fallback_digest(
+            base, max_books,
+            [f"分类页获取失败（地址连通，但抓取失败）：{detail}"], 0,
+        )
 
     category_tree = parse_category_tree(categories_html)
+    if not category_tree:
+        # A 200 response that contains no category at all is a throttled or
+        # changed page, not an empty site. Without this branch the panel would
+        # happily render "0 本" with no explanation.
+        return _fallback_digest(
+            base, max_books,
+            ["分类页没有解析出任何分类（可能被限流，或站点结构有变）"], 0,
+        )
     parent_ids = [group["id"] for group in category_tree]
     quota = quota_for(max_books, len(parent_ids))
     # Fetch more than the quota so leftovers are available for the fill step.
     page_limit = max(quota, int(cfg.get("parent_page_limit", 50)))
 
     pools: dict[int, list[dict]] = {}
+    empty_classes: list[str] = []
 
     def fetch_parent(group: dict) -> tuple[int, list[dict]]:
         category = {
@@ -143,8 +245,17 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
             "path": f"/category/{group['id']}",
         }
         url = f"{base}/category/{group['id']}?order=date"
-        html = fetch_page(url, cfg, force)
-        return group["id"], parse_books(html, base, category, page_limit)
+        # cache_html=False + explicit write below: a challenge/empty page must
+        # never replace a good page in the cache, otherwise one throttled
+        # refresh poisons the next 30 minutes of normal loads.
+        html = fetch_page(url, cfg, force, cache_html=False)
+        items = parse_books(html, base, category, page_limit)
+        if items:
+            try:
+                store.set_cache(f"page:{url}", html)
+            except Exception:
+                pass
+        return group["id"], items
 
     workers = max(1, min(6, int(cfg.get("workers", 6))))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -154,10 +265,37 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
             try:
                 parent_id, items = future.result()
                 pools[parent_id] = items
+                if not items:
+                    empty_classes.append(group["name"])
             except Exception as exc:
                 errors.append(f"{group['name']}：{addresses.describe_exception(exc)}")
 
     books = select_books(pools, parent_ids, max_books)
+    fetched_at = time.time()
+    # One throttled mirror produces the same sentence for every class; a
+    # de-duplicated list keeps the warning readable.
+    errors = list(dict.fromkeys(errors))
+
+    categories = [
+        {"id": group["id"], "name": group["name"],
+         "path": f"/category/{group['id']}"}
+        for group in category_tree
+    ]
+    notes: list[str] = []
+    if empty_classes:
+        notes.append(
+            f"{len(empty_classes)} 个分类本次没有返回书卡（{', '.join(empty_classes[:5])}"
+            f"{' 等' if len(empty_classes) > 5 else ''}），已达翻页上限或遇到限流"
+        )
+
+    # A degraded refresh must not replace a complete pool: same address, same
+    # cap, but suddenly 300 books instead of 1900 is a throttled fetch, not a
+    # smaller site. Coverage (not a magic ratio) decides: some classes returned
+    # nothing AND the total shrank.
+    last = _last_good(base)
+    if last and (not books or (empty_classes and len(books) < len(last.get("books", [])))):
+        result = _fallback_digest(base, max_books, errors + notes, len(books))
+        return result
 
     # A successful digest IS proof the current address works. Keep the latency
     # measured by the connectivity check instead of wiping it with None.
@@ -173,19 +311,21 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
         except Exception:
             pass  # status bookkeeping must never break the book list
 
-    categories = [
-        {"id": group["id"], "name": group["name"],
-         "path": f"/category/{group['id']}"}
-        for group in category_tree
-    ]
     result = {
         "base": base, "categories": categories, "category_tree": category_tree,
-        "books": books, "errors": errors,
+        "books": books, "errors": errors, "notes": notes,
         "parent_total": len(category_tree),
         "parent_covered": len({b["category_id"] for b in books}),
+        "stale": False,
+        "fetched_at": fetched_at,
     }
     if books:
-        store.set_cache(digest_cache_key, json.dumps(result, ensure_ascii=False))
+        payload = json.dumps(result, ensure_ascii=False)
+        store.set_cache(digest_cache_key, payload)
+        try:
+            store.set_cache(_last_good_key(base), payload)
+        except Exception:
+            pass
     return result
 
 
@@ -347,6 +487,13 @@ def query_books(
         "formats": sorted({b["format"] for b in all_books if b["format"]}),
         "languages": sorted_languages(b["language"] for b in all_books if b["language"]),
         "errors": digest["errors"],
+        # One global "when was this list fetched" stamp instead of a per-book
+        # time: every book in one fetch shares it, so per-book times would only
+        # repeat the same number down the table.
+        "fetched_at": digest.get("fetched_at"),
+        "attempted_at": digest.get("attempted_at"),
+        "stale": bool(digest.get("stale")),
+        "notes": digest.get("notes", []),
         # Coverage is now a visible metric instead of a hidden assumption.
         "parent_covered": digest.get("parent_covered", 0),
         "parent_total": digest.get("parent_total", 0),
@@ -445,3 +592,72 @@ def _category_counts(
         key = str(assigned) if assigned is not None else unclassified_id(parent)
         counts[key] = counts.get(key, 0) + 1
     return counts
+
+
+# --- background refresh ----------------------------------------------------
+# The forced refresh used to run inside the POST handler. The browser then had
+# to wait for 40+ requests with nothing to show, and any throttled class turned
+# the response into an empty table. Running it in a thread keeps the current
+# list on screen; the UI polls the status and reloads when the new digest is
+# cached.
+_refresh: dict = {
+    "state": "idle",       # idle | running | done | failed
+    "started_at": 0.0,
+    "finished_at": 0.0,
+    "books": 0,
+    "errors": [],
+    "stale": False,
+    "fetched_at": 0.0,
+}
+_refresh_lock = threading.Lock()
+
+
+def _refresh_snapshot() -> dict:
+    with _refresh_lock:
+        return {**_refresh, "errors": list(_refresh["errors"])}
+
+
+def refresh_status() -> dict:
+    return _refresh_snapshot()
+
+
+def start_refresh(cfg: dict | None = None) -> dict:
+    """Kick off a forced digest rebuild in the background (idempotent)."""
+    cfg = cfg or load_config()
+    with _refresh_lock:
+        if _refresh["state"] == "running":
+            return {**_refresh, "errors": list(_refresh["errors"])}
+        _refresh.update(
+            state="running", started_at=time.time(), finished_at=0.0,
+            books=0, errors=[], stale=False, fetched_at=0.0,
+        )
+    threading.Thread(target=_run_refresh, args=(dict(cfg),), daemon=True).start()
+    return _refresh_snapshot()
+
+
+def _run_refresh(cfg: dict) -> None:
+    state, books, errors, stale, fetched_at = "failed", 0, [], False, 0.0
+    try:
+        result = build_digest(cfg, force=True)
+        books = len(result.get("books", []))
+        errors = list(result.get("errors", []))
+        stale = bool(result.get("stale"))
+        fetched_at = result.get("fetched_at") or 0.0
+        state = "failed" if (stale or not books) else "done"
+        if state == "done":
+            # The Chinese pool is derived from these pages; a fresh digest must
+            # not keep serving a pool built from the previous fetch for 30
+            # minutes. A failed refresh leaves the pool alone - it is still the
+            # best data we have.
+            try:
+                store.delete_cache(zh_channel.cache_key(cfg["selected"]))
+            except Exception:
+                pass
+    except Exception as exc:
+        errors = [addresses.describe_exception(exc)]
+    finally:
+        with _refresh_lock:
+            _refresh.update(
+                state=state, finished_at=time.time(), books=books,
+                errors=errors, stale=stale, fetched_at=fetched_at,
+            )

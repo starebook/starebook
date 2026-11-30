@@ -30,7 +30,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import addresses, i18n, store
 from .config import normalize_url
-from .fetcher import fetch_page
+from .fetcher import RateLimited, fetch_page
 from .parser import parse_books
 
 # "中文" + "繁体字" only. Mandarin（汉语）多为有声书/口语教材，不计入。
@@ -186,22 +186,35 @@ def _flip_class(
                 break
         url = _page_url(base, parent_id, page)
         try:
-            html = fetch_page(url, cfg)
+            html = fetch_page(url, cfg, cache_html=False)
+        except RateLimited as exc:
+            # Throttling is global, not per class: stop the whole run and say
+            # it once instead of 39 identical lines.
+            with _lock:
+                if not shared.get("rate_limit"):
+                    shared["rate_limit"] = str(exc)
+                    errors.append(str(exc))
+            stop.set()
+            break
         except Exception as exc:
             errors.append(f"类 {parent_id} 第 {page} 页：{addresses.describe_exception(exc)}")
             break
         items = parse_books(html, base, category, limit)
         if not items:
-            # An empty page is either the real end of a small class or a
-            # throttling/challenge response. Drop it from the page cache so the
-            # next run does not keep replaying the same non-book page.
-            try:
-                store.delete_cache(f"page:{url}")
-            except Exception:
-                pass
-            if "z-bookcard" not in html:
-                errors.append(f"类 {parent_id} 第 {page} 页没有书卡（可能被限流或遇到验证页）")
+            # A page past the class's last page is a normal end of list, not an
+            # error: the site answers with an empty listing (no z-bookcard) for
+            # most small classes on page 2. Only count it and stop here — one
+            # "没有书卡" line per class used to fill the UI with fake failures.
+            with _lock:
+                shared["empty_pages"] += 1
+                _task["last_progress"] = time.time()
             break
+        # Cache only pages that really contain cards, so a throttled/challenge
+        # response can never poison the next run.
+        try:
+            store.set_cache(f"page:{url}", html)
+        except Exception:
+            pass
         with _lock:
             _task["requests"] += 1
             _task["last_progress"] = time.time()
@@ -255,6 +268,8 @@ def _run(home_digest: dict, cfg: dict, event: threading.Event) -> None:
         "seen": {b["book_key"] for b in seed},
         "pools": pools,
         "min_id": min((b.get("global_id") or 0) for b in seed) if seed else 0,
+        "empty_pages": 0,
+        "rate_limit": "",
     }
 
     ranked = rank_parents(home_pools)
@@ -309,6 +324,14 @@ def _run(home_digest: dict, cfg: dict, event: threading.Event) -> None:
 
     cancelled = event.is_set()
     reached = len(books) >= target
+    notes: list[str] = []
+    if shared["empty_pages"] and not _task["requests"]:
+        # Every flipped page was empty: that is a throttled/challenged mirror,
+        # not an exhausted catalogue. One note, not one error per class.
+        notes.append(
+            f"翻页请求全部未返回书卡（{shared['empty_pages']} 页），可能被临时限流；"
+            "当前只展示首页里的中文书，稍后可再点「继续补全」"
+        )
     with _lock:
         _task.update(
             state="cancelled" if cancelled else "done",
@@ -325,6 +348,8 @@ def _run(home_digest: dict, cfg: dict, event: threading.Event) -> None:
         "category_tree": home_digest.get("category_tree", []),
         "books": books,
         "errors": list(home_digest.get("errors", [])) + errors,
+        "notes": notes,
+        "fetched_at": home_digest.get("fetched_at"),
         "parent_total": home_digest.get("parent_total", 0),
         "parent_covered": len({b.get("category_id") for b in books}),
         "view": "zh",
@@ -332,6 +357,7 @@ def _run(home_digest: dict, cfg: dict, event: threading.Event) -> None:
             "generated_at": time.time(),
             "complete": reached,
             "paging_requests": _task["requests"],
+            "empty_pages": shared["empty_pages"],
             "class_count": len({b.get("category_id") for b in books}),
             "planned_classes": len(candidates),
             "reason": _task["reason"],

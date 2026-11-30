@@ -134,6 +134,17 @@ def delete_cache(prefix: str) -> None:
         conn.execute("DELETE FROM cache WHERE key LIKE ?", (prefix + "%",))
 
 
+def latest_cache(prefix: str) -> tuple[str, str, float] | None:
+    """Newest cache entry (key, payload, fetched_at) under a prefix, any age."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT key, payload, fetched_at FROM cache WHERE key LIKE ? "
+            "ORDER BY fetched_at DESC LIMIT 1",
+            (prefix + "%",),
+        ).fetchone()
+    return (row["key"], row["payload"], row["fetched_at"]) if row else None
+
+
 def save_probes(results: list[dict]) -> None:
     now = time.time()
     with connect() as conn:

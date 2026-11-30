@@ -36,9 +36,27 @@ class TaskPayload(BaseModel):
     task_id: str
 
 
+# Bump this whenever the cached payloads change shape. Older page caches may
+# hold an empty/throttled response that a previous version wrote; replaying it
+# would look like "the site has no books" for another 30 minutes after an
+# upgrade. Purging both caches once is cheaper than explaining that.
+CACHE_SCHEMA = "3"
+
+
 @app.on_event("startup")
 def startup() -> None:
     store.init_db()
+    if store.get_meta("cache_schema") != CACHE_SCHEMA:
+        try:
+            # Read the current list first: the purge below also matches the
+            # last-good key, so the snapshot must be taken before it.
+            previous = store.latest_cache("digest:")
+            store.delete_cache("page:")
+            store.delete_cache("digest:")
+            service.seed_last_good_from_cache(previous)
+            store.set_meta("cache_schema", CACHE_SCHEMA)
+        except Exception:
+            pass
 
 
 HTML = r"""<!doctype html>
@@ -165,6 +183,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   </div>
   <div class="selected-cats" id="selectedCats" hidden></div>
   <div class="stats" id="stats">正在加载书单，请稍候…</div>
+  <div class="hint" id="fetchedAt" style="margin:4px 0 0"></div>
   <div class="hint" id="coverage"></div>
   <div class="hint" id="status"></div>
   <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
@@ -235,7 +254,8 @@ let state = {
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
   pickerKind:null, retrying:false, busyCount:1, firstLoad:true,
   subcatTimer:null, subcatDone:false,
-  zhTimer:null, zhDone:false
+  zhTimer:null, zhDone:false,
+  refreshTimer:null, refreshing:false, lastRowsHtml:''
 };
 async function api(path, opts={}){const r=await fetch(path,opts);return r.json()}
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -317,6 +337,39 @@ function updateViewHint(){
   $('viewHint').textContent = state.mode==='zh'
     ? '只保留中文 + 繁体字，定向翻页凑满 500 本（存量视图，不是每日新增）'
     : '39 个大类各取最新，同一地址最多可聚合约 1900 本（零额外请求）';
+}
+// One global "when was this list fetched" stamp. Books in one fetch all share
+// the same moment, so a per-book time would just repeat the same number.
+function fmtTime(ts){
+  if(!ts)return '';
+  const d=new Date(ts*1000),p=n=>String(n).padStart(2,'0');
+  return `${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function relTime(ts){
+  if(!ts)return '';
+  const s=Math.max(0,Math.round(Date.now()/1000-ts));
+  if(s<60)return `${s} 秒前`;
+  if(s<3600)return `${Math.round(s/60)} 分钟前`;
+  if(s<86400)return `${(s/3600).toFixed(1).replace(/\.0$/,'')} 小时前`;
+  return `${Math.floor(s/86400)} 天前`;
+}
+function renderFetched(d){
+  const el=$('fetchedAt'),ts=d.fetched_at||0;
+  if(!ts){el.textContent='';el.className='hint';return}
+  let txt;
+  if(d.stale){
+    el.className='hint warn';
+    txt=`本次抓取未成功，正在展示 ${fmtTime(ts)}（${relTime(ts)}）的上一份结果`;
+    if(d.attempted_at)txt+=`，失败于 ${fmtTime(d.attempted_at)}`;
+  }else{
+    el.className='hint';
+    txt=`书单抓取完成于 ${fmtTime(ts)}（${relTime(ts)}）`;
+  }
+  if(d.view==='zh'){
+    const g=(d.zh||{}).generated_at||0;
+    if(g)txt+=` · 中文池生成于 ${fmtTime(g)}（${relTime(g)}）`;
+  }
+  el.textContent=txt;
 }
 let lastZhHtml=null;
 function renderZhStrip(s){
@@ -523,12 +576,44 @@ $('resetBtn').onclick=()=>{
   state.applied={sort:'added',fmt:'',language:'',category:'',keyword:''};
   state.page=1;updatePickerLabels();load();
 };
-$('refreshBtn').onclick=async()=>{
+async function startRefresh(){
+  if(state.refreshing)return;
+  state.refreshing=true;
   const b=$('refreshBtn');b.disabled=true;b.textContent='拉取中…';
-  await api('/api/refresh?force=1',{method:'POST'});
-  await load(true,'正在重新拉取数据，请稍候…');
-  b.disabled=false;b.textContent='重新拉取数据';
-};
+  try{await api('/api/refresh?force=1',{method:'POST'})}catch(e){}
+  await pollRefresh();
+}
+async function pollRefresh(){
+  if(state.refreshTimer)return;
+  const tick=async()=>{
+    let s;
+    try{s=await api('/api/refresh/status')}catch(e){return false}
+    if(s.state==='running'){
+      const secs=Math.max(1,Math.round(Date.now()/1000-(s.started_at||Date.now()/1000)));
+      $('loadingStrip').hidden=false;
+      $('loadingStrip').textContent=`正在重新拉取数据（已用 ${secs} 秒），期间列表保持可用，完成后自动刷新…`;
+      return true;
+    }
+    if(state.refreshTimer){clearInterval(state.refreshTimer);state.refreshTimer=null}
+    $('loadingStrip').hidden=true;
+    state.refreshing=false;
+    const b=$('refreshBtn');b.disabled=false;b.textContent='重新拉取数据';
+    if(s.state==='done'||s.state==='failed'){
+      // Re-read: the digest was just rewritten (or the last good one was kept).
+      state.zhDone=false;
+      await load();
+      if(s.state==='failed'){
+        // A failed refresh must say so. The /api/view response can still be the
+        // valid cached digest, so the failure would otherwise be invisible.
+        const msg=(s.errors&&s.errors[0])||'未知原因';
+        $('status').innerHTML+=`<div class="warn">重新拉取失败：${esc(msg)}<br>下方仍是上一次成功抓取的结果，可稍后再试。</div>`;
+      }
+    }
+    return false;
+  };
+  if(await tick())state.refreshTimer=setInterval(tick,1000);
+}
+$('refreshBtn').onclick=startRefresh;
 $('viewTabs').addEventListener('click',e=>{
   const b=e.target.closest('button[data-mode]');
   if(!b||b.dataset.mode===state.mode)return;
@@ -622,15 +707,23 @@ async function load(force=false,busyText=''){
       :`筛选结果 ${d.total} 本`;
     $('stats').textContent=`${statHead} · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本 · 新收录 ${d.ingested_new_total||0} 本`;
     renderCoverage(d);
+    renderFetched(d);
     updateViewHint();
     if(d.zh_task)renderZhStrip(d.zh_task);
     if(d.view==='zh'&&(d.zh_task.state==='running'||zhMeta.partial))pollZh();
+    // A refresh started in another tab (or before a page reload) must keep
+    // showing its progress strip instead of looking like nothing happened.
+    if(d.refresh&&d.refresh.state==='running'){state.refreshing=true;$('refreshBtn').disabled=true;$('refreshBtn').textContent='拉取中…';pollRefresh()}
     const sub=d.subcat||{state:'idle'};
     renderSubcatStrip(sub);
     if(sub.state==='running'){state.subcatDone=false;pollSubcat()}
-    $('books').innerHTML=d.items.map(b=>`<tr>
+    const rowHtml=d.items.map(b=>`<tr>
       <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
       <td>${b.display_category_zh?`${esc(b.display_category_zh)}<div class="hint">${esc(b.display_category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
+    // An empty page with no explanation looks like data loss. Say why it is
+    // empty instead of silently rendering zero rows.
+    $('books').innerHTML=rowHtml||`<tr class="skeleton"><td colspan="6">${
+      (d.errors||[]).length?'本次没有取到书，见上方提示；可点「重试抓取」或稍后再试。':'当前筛选条件下没有书。'}</td></tr>`;
     document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
       await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
       const tag=a.parentElement.querySelector('.status-tag');tag.textContent='已跳转';tag.classList.add('seen');
@@ -641,19 +734,22 @@ async function load(force=false,busyText=''){
       $('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false;
     });
     $('page').textContent=`第 ${d.page} / ${d.pages} 页，共 ${d.total} 本`;
-    const errors=d.errors||[];
-    $('status').innerHTML=errors.length
-      ?(d.total>0
-        ?`部分分类抓取失败（${errors.length} 项），下方显示其余 ${d.total} 本：${esc(errors.join('；'))}`
-        :`抓取失败：${esc(errors.join('；'))}`)
-        +'<br>地址可能是临时波动，可重试。<button class="mini" id="retryBtn" style="margin-top:6px">重试抓取</button>'
-      :'';
+    const errors=d.errors||[],notes=d.notes||[];
+    let statusHtml='';
+    if(errors.length){
+      statusHtml = d.stale
+        ? `${esc(errors.slice(0,2).join('；'))}${errors.length>2?`（另 ${errors.length-2} 项）`:''}`
+        : (d.total>0
+          ? `部分分类抓取失败（${errors.length} 项），下方显示其余 ${d.total} 本：${esc(errors.join('；'))}`
+          : `抓取失败：${esc(errors.join('；'))}`);
+      statusHtml += '<br>地址可能是临时波动，可重试。<button class="mini" id="retryBtn" style="margin-top:6px">重试抓取</button>';
+    }
+    if(notes.length)statusHtml+=`<div class="warn">${esc(notes.join('；'))}</div>`;
+    $('status').innerHTML=statusHtml;
     if(errors.length)$('retryBtn').onclick=()=>{
-      // One retry at a time: the button stays disabled until the forced
-      // refresh finishes, and the busy strip explains what is happening.
-      if(state.retrying)return;
-      state.retrying=true;
-      load(true,'正在重试抓取，请稍候…').finally(()=>{state.retrying=false});
+      // Retry runs in the background too: the existing list stays visible.
+      if(state.refreshing)return;
+      startRefresh();
     };
     if(sub.state==='running'&&state.applied.category){
       $('status').innerHTML+='<br><span class="warn">分类信息补全中，按小类筛选的结果可能不完整；完成后自动刷新。</span>';
@@ -834,6 +930,7 @@ def view(
         "proxy": cfg.get("proxy", ""),
         "discover_info": _discover_info(),
         "last_check": last_check,
+        "refresh": service.refresh_status(),
         "max_books": max_books,
         "zh_max_books": int(cfg.get("zh_max_books", 500)),
     }
@@ -923,9 +1020,8 @@ def select_address(payload: UrlPayload) -> dict:
     if cfg.get("selected") != url:
         # Force a fresh digest on the new mirror; a stale empty cache is the
         # classic "status normal but no books" symptom.
-        store.delete_cache(f"digest:{url}")
-        store.delete_cache(f"digest:v2:{url}")
-        store.delete_cache(f"digest:v3:{url}:")
+        for key in (f"digest:{url}", f"digest:v2:{url}", f"digest:v3:{url}:", f"digest:v4:{url}:"):
+            store.delete_cache(key)
         store.delete_cache(zh_channel.cache_key(url))
     cfg["selected"] = url
     save_config(cfg)
@@ -974,12 +1070,15 @@ def click(payload: KeyPayload) -> dict:
 
 @app.post("/api/refresh")
 def refresh() -> dict:
-    cfg = load_config()
-    service.build_digest(cfg, force=True)
-    # A forced refresh invalidates the Chinese pool too, otherwise it would
-    # keep serving books from the previous fetch for another 30 minutes.
-    try:
-        store.delete_cache(zh_channel.cache_key(cfg["selected"]))
-    except Exception:
-        pass
-    return {"ok": True}
+    """Start a forced rebuild in the background and return immediately.
+
+    Previously this blocked for the whole 40-request fetch, so the panel showed
+    an empty table and the user could only wait. Now the current list stays
+    usable while the refresh runs; the UI polls /api/refresh/status.
+    """
+    return {"ok": True, **service.start_refresh(load_config())}
+
+
+@app.get("/api/refresh/status")
+def refresh_status() -> dict:
+    return service.refresh_status()
