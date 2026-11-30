@@ -9,7 +9,10 @@ APP_DIR = Path(os.environ.get("ZLIB_COMPASS_HOME") or Path.home() / ".config" / 
 CONFIG_PATH = APP_DIR / "config.json"
 DB_PATH = APP_DIR / "state.db"
 
+CONFIG_VERSION = 2
+
 DEFAULT_CONFIG = {
+    "config_version": CONFIG_VERSION,
     "selected": "https://zh.z-lib.gd",
     "pool": [{"url": "https://zh.z-lib.gd", "note": "初始地址"}],
     "sources": [
@@ -28,7 +31,11 @@ DEFAULT_CONFIG = {
     "per_category_limit": 12,
     "max_categories": 60,
     "parent_page_limit": 50,
-    "max_books": 500,
+    # v1.2: 500 was a display cap, not a fetch cap. The 39 home pages already
+    # hold ~1900 unique books at zero extra requests, so capping the site view
+    # at 500 made "全站" look smaller than the 中文 view. This is an upper
+    # bound only; the digest never invents books the pool does not have.
+    "max_books": 2000,
     "page_size": 20,
     # Subcategory backfill (detail-page breadcrumbs). Conservative defaults:
     # small batches with a pause so a first run does not look like a burst.
@@ -39,6 +46,19 @@ DEFAULT_CONFIG = {
     # v1.2: how long the "新" badge stays visible for a freshly ingested book.
     # Display-only - it never filters, sorts or truncates the list.
     "ingest_badge_hours": 24,
+    # v1.2 stage 2: the dedicated 中文 view. It flips extra category pages, so
+    # the request budget is the real limit: keep flipping down the density
+    # ranking until the target is met or the budget runs out.
+    "zh_max_books": 500,
+    "zh_max_pages": 3,
+    "zh_max_classes": 39,
+    "zh_max_requests": 45,
+    # Serial by default. Flipping many classes concurrently made the mirror
+    # answer with non-book pages (rate limiting), which looked like "exhausted"
+    # after a handful of requests. One class at a time plus a short pause keeps
+    # the success rate at ~100%.
+    "zh_workers": 1,
+    "zh_class_pause": 0.35,
 }
 
 
@@ -50,13 +70,56 @@ def normalize_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def _migrate(cfg: dict, user_cfg: dict) -> tuple[dict, bool]:
+    """One-time upgrade for config files written by older versions.
+
+    The version must be read from the USER file, not from the merged config:
+    the merged one already carries DEFAULT_CONFIG's current version, which
+    would make every old file look upgraded and silently skip the migration.
+    """
+    changed = False
+    try:
+        version = int(user_cfg.get("config_version", 1))
+    except (TypeError, ValueError):
+        version = 1
+    if version < 2:
+        # Only lift the cap when it still holds the old default, so a user who
+        # deliberately chose another number keeps it.
+        try:
+            current = int(user_cfg.get("max_books", 0) or 0)
+        except (TypeError, ValueError):
+            current = 0
+        if current in (0, 500):
+            cfg["max_books"] = DEFAULT_CONFIG["max_books"]
+        cfg["config_version"] = 2
+        changed = True
+    return cfg, changed
+
+
 def load_config() -> dict:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    migrated = False
+    user_cfg: dict = {}
     if CONFIG_PATH.exists():
         try:
             user_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            cfg.update(user_cfg)
         except (json.JSONDecodeError, OSError):
+            return cfg
+        cfg.update(user_cfg)
+        try:
+            cfg, migrated = _migrate(cfg, user_cfg)
+        except (TypeError, ValueError):
+            pass
+    if migrated:
+        try:
+            # Persist ONLY what the user had plus the migrated fields. Writing
+            # the whole merged config would freeze today's defaults (e.g. the
+            # new zh_* keys) into their file, so later default changes would
+            # silently stop applying.
+            keep = dict(user_cfg)
+            keep.update({k: cfg[k] for k in ("max_books", "config_version")})
+            save_config(keep)
+        except OSError:
             pass
     return cfg
 

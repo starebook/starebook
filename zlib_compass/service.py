@@ -4,7 +4,7 @@ import json
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import addresses, i18n, ingested, store, subcat
+from . import addresses, i18n, ingested, store, subcat, zh_channel
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
 from .parser import large_cover, parse_books, parse_category_tree
@@ -103,9 +103,11 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     base = normalize_url(cfg["selected"])
     max_books = int(cfg.get("max_books", 500))
 
-    # v2: the old digest key would otherwise keep serving the 60-category
-    # result for another 30 minutes after upgrading.
-    digest_cache_key = f"digest:v2:{base}"
+    # v3: the cache key now includes the display cap. Raising max_books (500 ->
+    # 1900 reachable books) must not keep serving the old 500-book aggregate
+    # for another 30 minutes, and a per-cap key also means switching the cap
+    # back and forth never returns a stale slice.
+    digest_cache_key = f"digest:v3:{base}:{max_books}"
     if not force:
         ttl = int(cfg.get("cache_minutes", 30)) * 60
         cached = store.get_cache(digest_cache_key, ttl)
@@ -197,9 +199,12 @@ def query_books(
     hide_clicked: bool = False,
     page: int = 1,
     force: bool = False,
+    digest: dict | None = None,
 ) -> dict:
     cfg = cfg or load_config()
-    digest = build_digest(cfg, force)
+    # ``digest`` lets the 中文 channel reuse this exact filtering/sorting/paging
+    # pipeline with a different book pool. Nothing else changes.
+    digest = digest or build_digest(cfg, force)
 
     # Cached digests may predate the translation work. Normalize every time so
     # old cache entries immediately show Chinese labels without a refetch.
@@ -356,6 +361,59 @@ def query_books(
         # can exceed the sum of its visible children.
         "subcat_missing": sum(1 for b in books if not b.get("subcategory_ids")),
     }
+
+
+def zh_pool(cfg: dict, force: bool = False) -> dict:
+    """Current 中文 book pool: cache first, shared home pages as instant fallback.
+
+    Never blocks on paging. The background job fills the cache while the UI
+    shows the Chinese books already present in the 39 shared home pages, then
+    polls the job status and refreshes itself.
+    """
+    home = build_digest(cfg, force)
+    cached_digest = None if force else zh_channel.cached(cfg)
+    if cached_digest:
+        # Keep the freshest category tree: the cached pool may predate a tree
+        # change, and query_books builds its subcategory map from the tree.
+        return {
+            **cached_digest,
+            "base": home["base"],
+            "categories": home.get("categories") or cached_digest.get("categories", []),
+            "category_tree": home.get("category_tree") or cached_digest.get("category_tree", []),
+            "parent_total": home.get("parent_total", 0),
+        }
+    return zh_channel.home_fallback(home, cfg)
+
+
+def query_zh_books(
+    cfg: dict | None = None,
+    sort: str = "added",
+    fmt: str = "",
+    language: str = "",
+    category: str = "",
+    keyword: str = "",
+    hide_clicked: bool = False,
+    page: int = 1,
+    force: bool = False,
+) -> dict:
+    """中文 500 view: identical filtering/sorting/paging, Chinese-only pool."""
+    cfg = cfg or load_config()
+    digest = zh_pool(cfg, force)
+    try:
+        zh_limit = max(1, int(cfg.get("zh_max_books", 500)))
+    except (TypeError, ValueError):
+        zh_limit = 500
+    result = query_books(
+        {**cfg, "max_books": zh_limit},
+        sort, fmt, language, category, keyword, hide_clicked, page, False,
+        digest=digest,
+    )
+    result["view"] = "zh"
+    result["zh"] = {
+        **(digest.get("zh_meta") or {}),
+        "partial": bool(digest.get("zh_partial")),
+    }
+    return result
 
 
 def _category_counts(

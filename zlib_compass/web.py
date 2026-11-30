@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from . import addresses, checker, service, store, subcat
+from . import addresses, checker, service, store, subcat, zh_channel
 from .config import load_config, normalize_url, save_config
 
 app = FastAPI(title="zlib-compass")
@@ -68,6 +68,11 @@ main{max-width:1200px;margin:18px auto;padding:0 20px}
 .subcat-strip span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .subcat-strip::after{display:none}
 .subcat-strip button{background:#fff;color:#6d28d9;border-color:#c4b5fd}
+.zh-strip{background:#eff6ff;border-color:#bfdbfe;color:#1d4ed8}
+.zh-strip button{background:#fff;color:#1d4ed8;border-color:#93c5fd}
+.view-tabs{display:flex;gap:6px;align-items:center;margin-bottom:9px;flex-wrap:wrap}
+.view-tab.on{background:#eef2ff;border-color:#a5b4fc;color:#3730a3;font-weight:600}
+.view-tab .n{font-weight:400;opacity:.75}
 .lightbox{position:fixed;inset:0;background:rgba(15,23,42,.88);display:flex;align-items:center;justify-content:center;z-index:30;cursor:zoom-out;padding:24px}
 .lightbox[hidden]{display:none}
 .lightbox img{max-width:94vw;max-height:92vh;object-fit:contain;border-radius:4px;box-shadow:0 12px 48px rgba(0,0,0,.5);cursor:zoom-out}
@@ -143,6 +148,11 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="hint" id="lastCheck"></div>
 </div>
 <div class="panel filter-panel">
+  <div class="view-tabs" id="viewTabs">
+    <button class="mini view-tab on" data-mode="all">全站最新</button>
+    <button class="ghost mini view-tab" data-mode="zh">中文 500</button>
+    <span class="hint" id="viewHint" style="margin:0"></span>
+  </div>
   <div class="row">
     <select id="sort"><option value="added">最新添加（站点全局 ID）</option><option value="published">出版时间（同年按最新添加）</option></select>
     <button class="ghost mini" id="formatBtn">格式（全部）</button>
@@ -159,6 +169,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="hint" id="status"></div>
   <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
   <div class="busy-strip subcat-strip" id="subcatStrip" hidden></div>
+  <div class="busy-strip zh-strip" id="zhStrip" hidden></div>
 </div>
 <div class="panel table-panel">
   <div class="hint ingest-hint">「新」角标表示这本书是最近才被本地收录的（本地记录，与源站更新时间无关）。</div>
@@ -218,16 +229,17 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 <script>
 const $ = id => document.getElementById(id);
 let state = {
-  page:1, view:null,
+  page:1, view:null, mode:'all',
   applied:{sort:'added',fmt:'',language:'',category:'',keyword:''},
   draftFmts:new Set(), draftLangs:new Set(), draftCats:new Set(),
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
   pickerKind:null, retrying:false, busyCount:1, firstLoad:true,
-  subcatTimer:null, subcatDone:false
+  subcatTimer:null, subcatDone:false,
+  zhTimer:null, zhDone:false
 };
 async function api(path, opts={}){const r=await fetch(path,opts);return r.json()}
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function params(){const a=state.applied;return new URLSearchParams({sort:a.sort,fmt:a.fmt,language:a.language,category:a.category,keyword:a.keyword,page:state.page})}
+function params(){const a=state.applied;return new URLSearchParams({sort:a.sort,fmt:a.fmt,language:a.language,category:a.category,keyword:a.keyword,page:state.page,mode:state.mode})}
 function stateOf(p){if(!p)return{label:'未知',cls:'badge'};if(p.ok)return{label:'正常',cls:'ok'};return{label:(p.note||'失败'),cls:'bad'}}
 function fmtClass(f){const m={EPUB:'EPUB',PDF:'PDF',MOBI:'MOBI',AZW3:'AZW3',DJVU:'DJVU',TXT:'TXT'};return 'fmt fmt-'+(m[f]||'OTHER')}
 function setBusy(on,text){
@@ -289,9 +301,53 @@ function renderSelectedCats(){
 
 function renderCoverage(d){
   const parts=[];
-  if(d.parent_total)parts.push(`覆盖 ${d.parent_covered}/${d.parent_total} 个一级大类`);
-  if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
+  if(d.view==='zh'){
+    const m=d.zh||{};
+    parts.push(`中文池 ${d.total} 本，来自 ${m.class_count||d.parent_covered||0} 个大类`);
+    if(m.paging_requests)parts.push(`翻页 ${m.paging_requests} 次请求`);
+    if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
+  }else{
+    if(d.parent_total)parts.push(`覆盖 ${d.parent_covered}/${d.parent_total} 个一级大类`);
+    parts.push(`可聚合 ${d.total} 本`);
+    if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
+  }
   $('coverage').textContent=parts.join(' · ');
+}
+function updateViewHint(){
+  $('viewHint').textContent = state.mode==='zh'
+    ? '只保留中文 + 繁体字，定向翻页凑满 500 本（存量视图，不是每日新增）'
+    : '39 个大类各取最新，同一地址最多可聚合约 1900 本（零额外请求）';
+}
+let lastZhHtml=null;
+function renderZhStrip(s){
+  const el=$('zhStrip');
+  let html='';
+  if(s&&s.state==='running'){
+    const total=s.total||'…';
+    html=`<span>正在补全中文书单：已处理 ${s.done}/${total} 个大类，累计 ${s.zh_total||0} 本，翻页请求 ${s.requests||0} 次；首次需要，之后走缓存。</span><button class="ghost mini" data-zh="cancel">停止</button>`;
+  }else if(s&&s.state==='cancelled'){
+    html=`<span>中文书单补全已停止（当前 ${s.zh_total||0} 本），下次进入会继续。</span><button class="ghost mini" data-zh="retry">继续补全</button>`;
+  }else if(s&&s.stalled){
+    html=`<span>中文书单补全暂时没有进展（已处理 ${s.done}/${s.total} 个大类），已自动停止，不影响已有结果。</span><button class="ghost mini" data-zh="retry">重试补全</button>`;
+  }
+  el.hidden=!html;
+  if(html!==lastZhHtml){el.innerHTML=html;lastZhHtml=html}
+}
+async function pollZh(){
+  if(state.zhTimer)return;
+  const tick=async()=>{
+    let s;
+    try{s=await api('/api/zh/status')}catch(e){return false}
+    renderZhStrip(s);
+    if(s.state==='running')return true;
+    if(state.zhTimer){clearInterval(state.zhTimer);state.zhTimer=null}
+    if(s.state==='done'){
+      if(state.mode==='zh'&&!state.zhDone){state.zhDone=true;await load()}
+      renderZhStrip(null);
+    }
+    return false;
+  };
+  if(await tick())state.zhTimer=setInterval(tick,1200);
 }
 let lastSubcatHtml=null;
 function renderSubcatStrip(s){
@@ -473,6 +529,33 @@ $('refreshBtn').onclick=async()=>{
   await load(true,'正在重新拉取数据，请稍候…');
   b.disabled=false;b.textContent='重新拉取数据';
 };
+$('viewTabs').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-mode]');
+  if(!b||b.dataset.mode===state.mode)return;
+  state.mode=b.dataset.mode;
+  document.querySelectorAll('#viewTabs .view-tab').forEach(x=>{
+    const on=x.dataset.mode===state.mode;
+    x.classList.toggle('on',on);
+    x.classList.toggle('ghost',!on);
+  });
+  // The two views use different pools, so a language/category picked in the
+  // other one would silently return zero books. Clear just those two.
+  state.draftLangs.clear();state.draftCats.clear();
+  state.applied.language='';state.applied.category='';
+  state.page=1;state.zhDone=false;state.subcatDone=false;
+  updatePickerLabels();
+  if(state.mode==='zh')renderZhStrip({state:'running',total:0,done:0,zh_total:0,requests:0});
+  load(false,state.mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
+});
+$('zhStrip').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-zh]');
+  if(!b)return;
+  b.disabled=true;
+  if(b.dataset.zh==='cancel')await api('/api/zh/cancel',{method:'POST'});
+  else await api('/api/zh/start',{method:'POST'});
+  renderZhStrip(await api('/api/zh/status'));
+  pollZh();
+});
 
 function renderAddrList(d){
   const info=d.discover_info||{};
@@ -515,7 +598,7 @@ function renderAddrList(d){
 async function load(force=false,busyText=''){
   // The HTML ships with a visible loading strip for the very first request;
   // reuse it instead of stacking a second busy token.
-  const showBusy=force||!state.view;
+  const showBusy=force||!state.view||!!busyText;
   if(showBusy){
     if(state.firstLoad)state.firstLoad=false;else state.busyCount++;
     setBusy(true,busyText||(force?'正在更新书单（重新抓取数据），请稍候…':'正在加载书单，请稍候…'));
@@ -533,8 +616,15 @@ async function load(force=false,busyText=''){
       $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
     }
     if(!$('proxy').value)$('proxy').value=d.proxy||'';
-    $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本 · 新收录 ${d.ingested_new_total||0} 本`;
+    const zhMeta=d.zh||{};
+    const statHead=d.view==='zh'
+      ?`中文池 ${d.total} 本（来自 ${zhMeta.class_count||d.parent_covered||0} 类）`
+      :`筛选结果 ${d.total} 本`;
+    $('stats').textContent=`${statHead} · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本 · 新收录 ${d.ingested_new_total||0} 本`;
     renderCoverage(d);
+    updateViewHint();
+    if(d.zh_task)renderZhStrip(d.zh_task);
+    if(d.view==='zh'&&(d.zh_task.state==='running'||zhMeta.partial))pollZh();
     const sub=d.subcat||{state:'idle'};
     renderSubcatStrip(sub);
     if(sub.state==='running'){state.subcatDone=false;pollSubcat()}
@@ -698,34 +788,54 @@ def view(
     keyword: str = "",
     page: int = 1,
     force: bool = False,
+    mode: str = "all",
 ) -> dict:
     cfg = load_config()
-    books = service.query_books(
-        cfg, sort, fmt, language, category, keyword, False, page, force
-    )
+    zh_mode = mode == "zh"
+    if zh_mode:
+        books = service.query_zh_books(
+            cfg, sort, fmt, language, category, keyword, False, page, force
+        )
+        max_books = int(cfg.get("zh_max_books", 500))
+    else:
+        books = service.query_books(
+            cfg, sort, fmt, language, category, keyword, False, page, force
+        )
+        max_books = int(cfg.get("max_books", 2000))
     probes = store.list_probes()
     last_check = (
         datetime.fromtimestamp(max(p["checked_at"] for p in probes)).strftime("%H:%M:%S")
         if probes
         else ""
     )
-    # Kick off (or join) the incremental subcategory backfill. build_digest
-    # here hits the cache written by query_books, so this adds no requests.
-    subcat_status = subcat.status()
-    if books.get("digest_books", 0):
-        digest = service.build_digest(cfg)
-        if digest.get("books"):
-            subcat_status = subcat.ensure_started(digest["books"], cfg)
+    # Kick off (or join) the incremental subcategory backfill for the pool the
+    # user is actually looking at. build_digest hits the cache written by the
+    # query above, so this adds no requests.
+    home = service.build_digest(cfg)
+    if zh_mode:
+        pool = service.zh_pool(cfg).get("books", [])
+        zh_status = zh_channel.ensure_started(home, cfg)
+    else:
+        pool = home.get("books", [])
+        zh_status = zh_channel.status()
+    subcat_status = subcat.ensure_started(pool, cfg) if pool else subcat.status()
     return {
         **books,
+        "view": "zh" if zh_mode else "all",
         "subcat": subcat_status,
+        # ``zh`` is the POOL metadata (complete / class_count / paging_requests)
+        # produced by the query; ``zh_task`` is the background job status. They
+        # must stay separate or the task status would overwrite the metadata.
+        "zh": books.get("zh", {}),
+        "zh_task": zh_status,
         "selected": cfg["selected"],
         "pool": [item["url"] for item in cfg.get("pool", [])],
         "probes": probes,
         "proxy": cfg.get("proxy", ""),
         "discover_info": _discover_info(),
         "last_check": last_check,
-        "max_books": int(cfg.get("max_books", 500)),
+        "max_books": max_books,
+        "zh_max_books": int(cfg.get("zh_max_books", 500)),
     }
 
 
@@ -815,6 +925,8 @@ def select_address(payload: UrlPayload) -> dict:
         # classic "status normal but no books" symptom.
         store.delete_cache(f"digest:{url}")
         store.delete_cache(f"digest:v2:{url}")
+        store.delete_cache(f"digest:v3:{url}:")
+        store.delete_cache(zh_channel.cache_key(url))
     cfg["selected"] = url
     save_config(cfg)
     return {"ok": True}
@@ -837,6 +949,23 @@ def subcat_start() -> dict:
     return subcat.ensure_started(digest.get("books", []), cfg, manual=True)
 
 
+@app.get("/api/zh/status")
+def zh_status() -> dict:
+    return zh_channel.status()
+
+
+@app.post("/api/zh/cancel")
+def zh_cancel() -> dict:
+    return {"ok": zh_channel.cancel()}
+
+
+@app.post("/api/zh/start")
+def zh_start() -> dict:
+    """Manual restart: ignore the cache and page again from scratch."""
+    cfg = load_config()
+    return zh_channel.ensure_started(service.build_digest(cfg), cfg, manual=True)
+
+
 @app.post("/api/click")
 def click(payload: KeyPayload) -> dict:
     store.mark_clicked(payload.book_key)
@@ -845,5 +974,12 @@ def click(payload: KeyPayload) -> dict:
 
 @app.post("/api/refresh")
 def refresh() -> dict:
-    service.build_digest(load_config(), force=True)
+    cfg = load_config()
+    service.build_digest(cfg, force=True)
+    # A forced refresh invalidates the Chinese pool too, otherwise it would
+    # keep serving books from the previous fetch for another 30 minutes.
+    try:
+        store.delete_cache(zh_channel.cache_key(cfg["selected"]))
+    except Exception:
+        pass
     return {"ok": True}
