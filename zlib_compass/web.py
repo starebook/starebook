@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from . import addresses, checker, service, store
+from . import addresses, checker, service, store, subcat
 from .config import load_config, normalize_url, save_config
 
 app = FastAPI(title="zlib-compass")
@@ -63,6 +63,10 @@ main{max-width:1200px;margin:18px auto;padding:0 20px}
 .busy-strip[hidden]{display:none}
 .busy-strip::after{content:'';display:inline-block;width:8px;height:8px;margin-left:8px;border-radius:50%;background:#2563eb;animation:pulse 1s infinite}
 @keyframes pulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+.subcat-strip{background:#f5f3ff;border-color:#ddd6fe;color:#6d28d9;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.subcat-strip[hidden]{display:none}
+.subcat-strip::after{display:none}
+.subcat-strip button{background:#fff;color:#6d28d9;border-color:#c4b5fd}
 .lightbox{position:fixed;inset:0;background:rgba(15,23,42,.88);display:flex;align-items:center;justify-content:center;z-index:30;cursor:zoom-out;padding:24px}
 .lightbox[hidden]{display:none}
 .lightbox img{max-width:94vw;max-height:92vh;object-fit:contain;border-radius:4px;box-shadow:0 12px 48px rgba(0,0,0,.5);cursor:zoom-out}
@@ -146,8 +150,10 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   </div>
   <div class="selected-cats" id="selectedCats" hidden></div>
   <div class="stats" id="stats">正在加载书单，请稍候…</div>
+  <div class="hint" id="coverage"></div>
   <div class="hint" id="status"></div>
   <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
+  <div class="busy-strip subcat-strip" id="subcatStrip" hidden></div>
 </div>
 <div class="panel table-panel">
   <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"><tr class="skeleton"><td colspan="6">正在加载书单…</td></tr></tbody></table>
@@ -183,6 +189,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
       </div>
     </div>
     <input id="pickerSearch" placeholder="搜索分类名称（中文 / English）" hidden style="width:100%;margin-bottom:8px">
+    <div class="hint" id="pickerNote" hidden style="margin:0 0 8px"></div>
     <div class="picker-body" id="pickerBody"></div>
   </div>
 </div>
@@ -209,7 +216,8 @@ let state = {
   applied:{sort:'added',fmt:'',language:'',category:'',keyword:''},
   draftFmts:new Set(), draftLangs:new Set(), draftCats:new Set(),
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
-  pickerKind:null, retrying:false, busyCount:1, firstLoad:true
+  pickerKind:null, retrying:false, busyCount:1, firstLoad:true,
+  subcatTimer:null, subcatDone:false
 };
 async function api(path, opts={}){const r=await fetch(path,opts);return r.json()}
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -269,6 +277,43 @@ function renderSelectedCats(){
   $('clearCats').onclick=()=>{state.draftCats.clear();applySearch()};
 }
 
+function renderCoverage(d){
+  const parts=[];
+  if(d.parent_total)parts.push(`覆盖 ${d.parent_covered}/${d.parent_total} 个一级大类`);
+  if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
+  $('coverage').textContent=parts.join(' · ');
+}
+function renderSubcatStrip(s){
+  const el=$('subcatStrip');
+  if(s.state==='running'){
+    el.hidden=false;
+    el.innerHTML=`<span>正在补全分类信息 ${s.done}/${s.total}（成功 ${s.filled}，失败 ${s.failed}）；仅首次需要，之后自动增量。</span><button class="ghost mini" id="subcatCancel">停止补全</button>`;
+    $('subcatCancel').onclick=async()=>{await api('/api/subcat/cancel',{method:'POST'})};
+  }else if(s.state==='cancelled'){
+    el.hidden=false;
+    el.innerHTML=`<span>分类补全已停止（${s.filled}/${s.total} 本已完成），下次刷新会继续补未完成的书。</span><button class="ghost mini" id="subcatResume">继续补全</button>`;
+    $('subcatResume').onclick=async()=>{await api('/api/subcat/start',{method:'POST'});pollSubcat()};
+  }else{
+    el.hidden=true;el.innerHTML='';
+  }
+}
+async function pollSubcat(){
+  if(state.subcatTimer)return;
+  const tick=async()=>{
+    let s;
+    try{s=await api('/api/subcat/status')}catch(e){return false}
+    renderSubcatStrip(s);
+    if(s.state==='running')return true;
+    if(state.subcatTimer){clearInterval(state.subcatTimer);state.subcatTimer=null}
+    if(s.state==='done'&&!state.subcatDone){
+      state.subcatDone=true;
+      await load();  // one silent refresh; subcategory labels/results appear
+    }
+    return false;
+  };
+  if(await tick())state.subcatTimer=setInterval(tick,900);
+}
+
 function updatePickerLabels(){
   $('formatBtn').textContent=state.draftFmts.size?`格式（${state.draftFmts.size}）`:'格式（全部）';
   $('langBtn').textContent=state.draftLangs.size?`语言（${state.draftLangs.size}）`:'语言（全部）';
@@ -276,8 +321,12 @@ function updatePickerLabels(){
 }
 function openPicker(kind){
   state.pickerKind=kind;
-  $('pickerTitle').textContent={format:'选择格式（可多选）',language:'选择语言（可多选）',category:'选择分类（可多选，含子类）'}[kind];
+  $('pickerTitle').textContent={format:'选择格式（可多选）',language:'选择语言（可多选）',category:'选择分类（大类 / 小类，可多选）'}[kind];
   $('pickerSearch').hidden=kind!=='category';$('pickerSearch').value='';
+  const sub=(state.view&&state.view.subcat)||{};
+  const note=$('pickerNote');
+  note.hidden=kind!=='category'||sub.state!=='running';
+  if(!note.hidden)note.innerHTML='<span class="warn">小类信息正在后台补全，选中某个小类时结果可能暂时不完整；补全完成后列表会自动刷新。</span>';
   renderPicker();$('pickerModal').hidden=false;
 }
 function syncCatParents(){
@@ -461,9 +510,13 @@ async function load(force=false,busyText=''){
     }
     if(!$('proxy').value)$('proxy').value=d.proxy||'';
     $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本`;
+    renderCoverage(d);
+    const sub=d.subcat||{state:'idle'};
+    renderSubcatStrip(sub);
+    if(sub.state==='running'){state.subcatDone=false;pollSubcat()}
     $('books').innerHTML=d.items.map(b=>`<tr>
       <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
-      <td>${b.category_zh?`${esc(b.category_zh)}<div class="hint">${esc(b.category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
+      <td>${b.display_category_zh?`${esc(b.display_category_zh)}<div class="hint">${esc(b.display_category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
     document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
       await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
       const tag=a.parentElement.querySelector('.tag');tag.textContent='已跳转';tag.classList.add('seen');
@@ -488,6 +541,9 @@ async function load(force=false,busyText=''){
       state.retrying=true;
       load(true,'正在重试抓取，请稍候…').finally(()=>{state.retrying=false});
     };
+    if(sub.state==='running'&&state.applied.category){
+      $('status').innerHTML+='<br><span class="warn">分类信息补全中，按小类筛选的结果可能不完整；完成后自动刷新。</span>';
+    }
     renderSelectedCats();
     if(!$('switchModal').hidden)renderAddrList(d);
     updatePickerLabels();
@@ -623,8 +679,16 @@ def view(
         if probes
         else ""
     )
+    # Kick off (or join) the incremental subcategory backfill. build_digest
+    # here hits the cache written by query_books, so this adds no requests.
+    subcat_status = subcat.status()
+    if books.get("digest_books", 0):
+        digest = service.build_digest(cfg)
+        if digest.get("books"):
+            subcat_status = subcat.ensure_started(digest["books"], cfg)
     return {
         **books,
+        "subcat": subcat_status,
         "selected": cfg["selected"],
         "pool": [item["url"] for item in cfg.get("pool", [])],
         "probes": probes,
@@ -715,9 +779,27 @@ def select_address(payload: UrlPayload) -> dict:
         # Force a fresh digest on the new mirror; a stale empty cache is the
         # classic "status normal but no books" symptom.
         store.delete_cache(f"digest:{url}")
+        store.delete_cache(f"digest:v2:{url}")
     cfg["selected"] = url
     save_config(cfg)
     return {"ok": True}
+
+
+@app.get("/api/subcat/status")
+def subcat_status() -> dict:
+    return subcat.status()
+
+
+@app.post("/api/subcat/cancel")
+def subcat_cancel() -> dict:
+    return {"ok": subcat.cancel()}
+
+
+@app.post("/api/subcat/start")
+def subcat_start() -> dict:
+    cfg = load_config()
+    digest = service.build_digest(cfg)
+    return subcat.ensure_started(digest.get("books", []), cfg)
 
 
 @app.post("/api/click")

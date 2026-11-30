@@ -41,8 +41,15 @@ def make_client(cfg: dict) -> httpx.Client:
     )
 
 
-def fetch_page(url: str, cfg: dict, force: bool = False) -> str:
-    """Fetch a public HTML page with local cache; never touches book/download URLs."""
+def fetch_page(
+    url: str, cfg: dict, force: bool = False, cache_html: bool = True
+) -> str:
+    """Fetch a public HTML page; never touches login or download endpoints.
+
+    ``cache_html=False`` is used by the subcategory backfill: detail pages are
+    large and have no reuse value once the breadcrumb id is extracted, so we
+    keep only the tiny derived cache entry instead of storing the whole page.
+    """
     cache_key = f"page:{url}"
     ttl = float(cfg.get("cache_minutes", 30)) * 60
     if not force:
@@ -73,7 +80,8 @@ def fetch_page(url: str, cfg: dict, force: bool = False) -> str:
     lowered = html.lower()
     if "checking your browser" in lowered or "just a moment" in lowered:
         raise RuntimeError("浏览器验证页：站点要求 JS 挑战，请在浏览器中打开后再试")
-    store.set_cache(cache_key, html)
+    if cache_html:
+        store.set_cache(cache_key, html)
     return html
 
 

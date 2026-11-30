@@ -1,4 +1,12 @@
+import pytest
+
 from zlib_compass import service, store
+
+
+@pytest.fixture(autouse=True)
+def no_subcat_lookup(monkeypatch):
+    """Unit tests must never touch the user's real cache database."""
+    monkeypatch.setattr(service.subcat, "get_map", lambda books, cfg: {})
 
 
 def fake_digest():
@@ -21,7 +29,11 @@ def fake_digest():
 
     return {
         "base": "https://a.test",
-        "categories": [{"id": 1, "name": "A"}],
+        "categories": [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}],
+        "category_tree": [
+            {"id": 1, "name": "A", "children": []},
+            {"id": 2, "name": "B", "children": []},
+        ],
         "books": [
             make("a", "Alpha", 2020, 1, gid=100),
             make("b", "Beta", 2026, 2, gid=300, fmt="EPUB", lang="西班牙语", cat="B", cid=2),

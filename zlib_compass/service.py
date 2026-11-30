@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import addresses, i18n, store
+from . import addresses, i18n, store, subcat
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
-from .parser import large_cover, parse_books, parse_categories, parse_category_tree
+from .parser import large_cover, parse_books, parse_category_tree
 
 # Frequently used languages first in the picker; everything else stays in the
 # original alphabetical order.
@@ -24,13 +25,77 @@ def sorted_languages(values) -> list[str]:
     )
 
 
-def build_digest(cfg: dict, force: bool = False) -> dict:
-    """Aggregate the first page of every category, sorted by the site's own order=date."""
-    base = normalize_url(cfg["selected"])
-    limit = int(cfg.get("per_category_limit", 30))
-    max_books = int(cfg.get("max_books", 100))
+def quota_for(max_books: int, parent_count: int) -> int:
+    """Even quota per top-level category, derived from the display limit.
 
-    digest_cache_key = f"digest:{base}"
+    Uses floor so ``quota * parent_count`` can never exceed max_books. With
+    ceil, 39 groups x 13 would produce 507 candidates and truncating back to
+    500 would push the least-recent group out of the digest — exactly the
+    coverage bias v1.1 is meant to remove. The shortfall is filled below.
+    """
+    return max(1, math.floor(max_books / max(1, parent_count)))
+
+
+def select_books(
+    pools: dict[int, list[dict]], parent_ids: list[int], max_books: int
+) -> list[dict]:
+    """Pick the digest from per-parent pools without starving any group.
+
+    Step 1: take the newest ``quota`` books from every parent. Step 2: fill the
+    remaining slots round-robin across parents, taking each group's next newest
+    leftover per round. Round-robin (instead of one global id sort) matters
+    because books appear in several category pages: a pure global sort can hand
+    every extra slot to one group whose duplicates were skipped elsewhere.
+    Step 2 only *appends*, so no parent can be pushed out of the result.
+    """
+    quota = quota_for(max_books, len(parent_ids))
+    chosen: list[dict] = []
+    seen: set[str] = set()
+    for parent_id in parent_ids:
+        for book in pools.get(parent_id, [])[:quota]:
+            if book["book_key"] in seen:
+                continue
+            seen.add(book["book_key"])
+            chosen.append(book)
+
+    cursors = {pid: quota for pid in parent_ids}
+    while len(chosen) < max_books:
+        round_items: list[dict] = []
+        for pid in parent_ids:
+            pool = pools.get(pid, [])
+            index = cursors[pid]
+            if index >= len(pool):
+                continue
+            book = pool[index]
+            cursors[pid] += 1
+            round_items.append(book)
+        if not round_items:
+            break
+        # Within a round, newer books still come first.
+        round_items.sort(key=lambda b: b.get("global_id", 0), reverse=True)
+        for book in round_items:
+            if len(chosen) >= max_books:
+                break
+            if book["book_key"] in seen:
+                continue
+            seen.add(book["book_key"])
+            chosen.append(book)
+    return chosen
+
+
+def build_digest(cfg: dict, force: bool = False) -> dict:
+    """Aggregate the newest books from every top-level category.
+
+    A parent category page already contains the books of all its children, so
+    39 requests cover all 39 top-level groups (the old page-order slice of 60
+    flat categories only ever reached 3 groups).
+    """
+    base = normalize_url(cfg["selected"])
+    max_books = int(cfg.get("max_books", 500))
+
+    # v2: the old digest key would otherwise keep serving the 60-category
+    # result for another 30 minutes after upgrading.
+    digest_cache_key = f"digest:v2:{base}"
     if not force:
         ttl = int(cfg.get("cache_minutes", 30)) * 60
         cached = store.get_cache(digest_cache_key, ttl)
@@ -47,38 +112,40 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     except Exception as exc:
         detail = addresses.describe_exception(exc)
         return {
-            "base": base, "categories": [], "books": [],
-            "errors": [f"分类页获取失败（地址连通，但抓取失败）：{detail}"],
+            "base": base, "categories": [], "books": [], "errors":
+            [f"分类页获取失败（地址连通，但抓取失败）：{detail}"],
+            "category_tree": [], "parent_total": 0, "parent_covered": 0,
         }
 
-    all_categories = parse_categories(categories_html)
     category_tree = parse_category_tree(categories_html)
-    max_categories = int(cfg.get("max_categories", 40))
-    # Only scan a bounded number of categories: enough to fill 100 books and
-    # avoids hammering the mirror with 800+ requests per refresh.
-    categories = all_categories[:max_categories] if max_categories > 0 else all_categories
-    books: list[dict] = []
-    seen: set[str] = set()
+    parent_ids = [group["id"] for group in category_tree]
+    quota = quota_for(max_books, len(parent_ids))
+    # Fetch more than the quota so leftovers are available for the fill step.
+    page_limit = max(quota, int(cfg.get("parent_page_limit", 50)))
 
-    def fetch_category(category: dict) -> list[dict]:
-        url = f"{base}{category['path']}?order=date"
+    pools: dict[int, list[dict]] = {}
+
+    def fetch_parent(group: dict) -> tuple[int, list[dict]]:
+        category = {
+            "id": group["id"], "name": group["name"],
+            "path": f"/category/{group['id']}",
+        }
+        url = f"{base}/category/{group['id']}?order=date"
         html = fetch_page(url, cfg, force)
-        return parse_books(html, base, category, limit)
+        return group["id"], parse_books(html, base, category, page_limit)
 
-    workers = max(1, min(6, int(cfg.get("workers", 4))))
+    workers = max(1, min(6, int(cfg.get("workers", 6))))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(fetch_category, cat): cat for cat in categories}
+        futures = {pool.submit(fetch_parent, group): group for group in category_tree}
         for future in as_completed(futures):
-            cat = futures[future]
+            group = futures[future]
             try:
-                items = future.result()
+                parent_id, items = future.result()
+                pools[parent_id] = items
             except Exception as exc:
-                errors.append(f"{cat['name']}：{addresses.describe_exception(exc)}")
-                continue
-            for item in items:
-                if item["book_key"] not in seen:
-                    seen.add(item["book_key"])
-                    books.append(item)
+                errors.append(f"{group['name']}：{addresses.describe_exception(exc)}")
+
+    books = select_books(pools, parent_ids, max_books)
 
     # A successful digest IS proof the current address works. Keep the latency
     # measured by the connectivity check instead of wiping it with None.
@@ -94,9 +161,16 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
         except Exception:
             pass  # status bookkeeping must never break the book list
 
+    categories = [
+        {"id": group["id"], "name": group["name"],
+         "path": f"/category/{group['id']}"}
+        for group in category_tree
+    ]
     result = {
         "base": base, "categories": categories, "category_tree": category_tree,
         "books": books, "errors": errors,
+        "parent_total": len(category_tree),
+        "parent_covered": len({b["category_id"] for b in books}),
     }
     if books:
         store.set_cache(digest_cache_key, json.dumps(result, ensure_ascii=False))
@@ -120,11 +194,9 @@ def query_books(
     # Cached digests may predate the translation work. Normalize every time so
     # old cache entries immediately show Chinese labels without a refetch.
     all_books = digest["books"]
-    for book in all_books:
-        book["language"] = i18n.translate_language(book.get("language", ""))
-        book["category_zh"] = i18n.translate(book.get("category", "")) or book.get("category_zh", "")
-        book["cover_large"] = large_cover(book.get("cover", ""))
     category_tree = []
+    child_meta: dict[int, dict] = {}
+    parent_ids: set[int] = set()
     for node in digest.get("category_tree", []):
         item = dict(node)
         item["zh"] = i18n.translate(node.get("name", "")) or node.get("zh", "")
@@ -133,6 +205,30 @@ def query_books(
             for child in node.get("children", [])
         ]
         category_tree.append(item)
+        parent_ids.add(node["id"])
+        for child in item["children"]:
+            child_meta[child["id"]] = {
+                "name": child["name"],
+                "zh": child.get("zh", "") or child["name"],
+                "parent_id": node["id"],
+            }
+
+    # Subcategory ids are static book attributes cached across refreshes.
+    # Books not backfilled yet keep the parent-category label as a fallback.
+    subcat_map = subcat.get_map(all_books, cfg)
+    for book in all_books:
+        book["language"] = i18n.translate_language(book.get("language", ""))
+        book["category_zh"] = i18n.translate(book.get("category", "")) or book.get("category_zh", "")
+        book["cover_large"] = large_cover(book.get("cover", ""))
+        ids = [i for i in subcat_map.get(book["book_key"], []) if i in child_meta]
+        book["subcategory_ids"] = ids
+        if ids:
+            meta = child_meta[ids[-1]]  # most specific breadcrumb id
+            book["display_category"] = meta["name"]
+            book["display_category_zh"] = meta["zh"]
+        else:
+            book["display_category"] = book["category"]
+            book["display_category_zh"] = book["category_zh"] or book["category"]
 
     books = list(all_books)
     clicked = store.clicked_keys()
@@ -149,7 +245,13 @@ def query_books(
         for node in category_tree:
             if node["id"] in wanted_ids:
                 wanted_ids.update(c["id"] for c in node.get("children", []))
-        books = [b for b in books if b["category_id"] in wanted_ids]
+        wanted_parents = {i for i in wanted_ids if i in parent_ids}
+        wanted_children = wanted_ids - wanted_parents
+        books = [
+            b for b in books
+            if b["category_id"] in wanted_parents
+            or bool(wanted_children & set(b.get("subcategory_ids", [])))
+        ]
     if keyword:
         needle = keyword.strip().lower()
         books = [
@@ -189,11 +291,29 @@ def query_books(
         "categories": digest["categories"],
         "category_tree": category_tree,
         "clicked_total": sum(1 for b in books if b["clicked"]),
-        "category_counts": {
-            str(cid): sum(1 for b in books if b["category_id"] == cid)
-            for cid in {b["category_id"] for b in books}
-        },
+        "category_counts": _category_counts(books),
         "formats": sorted({b["format"] for b in all_books if b["format"]}),
         "languages": sorted_languages(b["language"] for b in all_books if b["language"]),
         "errors": digest["errors"],
+        # Coverage is now a visible metric instead of a hidden assumption.
+        "parent_covered": digest.get("parent_covered", 0),
+        "parent_total": digest.get("parent_total", 0),
+        "subcat_covered": len({
+            sid for b in all_books for sid in b.get("subcategory_ids", [])
+        }),
+        "subcat_total": len(child_meta),
+        "subcat_filled": len(subcat_map),
+        "digest_books": len(all_books),
     }
+
+
+def _category_counts(books: list[dict]) -> dict[str, int]:
+    """Count both parent groups and backfilled subcategories."""
+    counts: dict[str, int] = {}
+    for book in books:
+        parent = str(book["category_id"])
+        counts[parent] = counts.get(parent, 0) + 1
+        for sid in book.get("subcategory_ids", []):
+            key = str(sid)
+            counts[key] = counts.get(key, 0) + 1
+    return counts

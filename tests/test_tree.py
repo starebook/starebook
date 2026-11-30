@@ -24,13 +24,19 @@ def test_parent_category_selects_children(monkeypatch, tmp_path, ):
     digest = {
         "base": "https://a.test", "categories": [],
         "category_tree": [{"id": 1, "name": "Arts", "children": [{"id": 40, "name": "Architecture"}]}],
+        # v1.1 aggregates parent pages, so a book carries the parent id and
+        # the backfilled breadcrumb id for its precise subcategory.
         "books": [{"book_key": "x", "title": "X", "authors": [], "format": "PDF",
-                   "language": "英语", "year": 2020, "size": "1 MB", "category": "Architecture",
-                   "category_id": 40, "global_id": 1, "path": "/book/x/a.html",
+                   "language": "英语", "year": 2020, "size": "1 MB", "category": "Arts",
+                   "category_id": 1, "global_id": 1, "path": "/book/x/a.html",
                    "url": "https://a.test/book/x/a.html"}],
         "errors": [],
     }
     monkeypatch.setattr(service, "build_digest", lambda cfg, force=False: digest)
     monkeypatch.setattr(store, "clicked_keys", lambda: set())
-    r = service.query_books({"max_books": 100, "page_size": 20}, category="1")
-    assert [b["book_key"] for b in r["items"]] == ["x"]
+    monkeypatch.setattr(service.subcat, "get_map", lambda books, cfg: {"x": [40]})
+    cfg = {"max_books": 100, "page_size": 20}
+    # Selecting the parent still selects the whole group.
+    assert [b["book_key"] for b in service.query_books(cfg, category="1")["items"]] == ["x"]
+    # Selecting the child now really filters on the backfilled breadcrumb id.
+    assert [b["book_key"] for b in service.query_books(cfg, category="40")["items"]] == ["x"]

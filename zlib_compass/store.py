@@ -83,6 +83,39 @@ def set_cache(key: str, payload: str) -> None:
         )
 
 
+def get_cache_map(keys: list[str], ttl_seconds: float) -> dict[str, str]:
+    """Batch-read cache entries. Avoids one SQLite connection per book."""
+    result: dict[str, str] = {}
+    now = time.time()
+    # Stay below SQLite's default 999 bound variable limit.
+    for start in range(0, len(keys), 400):
+        chunk = keys[start : start + 400]
+        if not chunk:
+            continue
+        marks = ",".join("?" for _ in chunk)
+        with connect() as conn:
+            rows = conn.execute(
+                f"SELECT key, payload, fetched_at FROM cache WHERE key IN ({marks})",
+                chunk,
+            ).fetchall()
+        for row in rows:
+            if now - row["fetched_at"] <= ttl_seconds:
+                result[row["key"]] = row["payload"]
+    return result
+
+
+def set_cache_many(items: list[tuple[str, str]]) -> None:
+    """Batch-write cache entries in one transaction (safe under a thread pool)."""
+    if not items:
+        return
+    now = time.time()
+    with connect() as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO cache(key, payload, fetched_at) VALUES (?, ?, ?)",
+            [(key, payload, now) for key, payload in items],
+        )
+
+
 def clear_cache() -> None:
     with connect() as conn:
         conn.execute("DELETE FROM cache")

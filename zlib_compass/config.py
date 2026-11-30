@@ -22,10 +22,20 @@ DEFAULT_CONFIG = {
     "timeout": 15,
     "workers": 6,
     "cache_minutes": 30,
+    # v1.1 aggregates the 39 top-level category pages instead of the first 60
+    # flat categories. These two legacy keys are kept so older config files
+    # still load, but no longer drive the digest.
     "per_category_limit": 12,
     "max_categories": 60,
+    "parent_page_limit": 50,
     "max_books": 500,
     "page_size": 20,
+    # Subcategory backfill (detail-page breadcrumbs). Conservative defaults:
+    # small batches with a pause so a first run does not look like a burst.
+    "subcat_workers": 6,
+    "subcat_batch_size": 30,
+    "subcat_batch_pause": 0.5,
+    "subcat_cache_days": 30,
 }
 
 
