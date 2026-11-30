@@ -142,3 +142,66 @@ def test_display_category_prefers_subcategory(subcat_digest):
     assert result["subcat_covered"] == 2
     assert result["subcat_total"] == 2
     assert result["subcat_filled"] == 2
+
+
+# --- "未分类" virtual bucket: sum(children) == parent -----------------------
+
+def test_every_parent_gets_an_unclassified_bucket(subcat_digest):
+    cfg = {"max_books": 500, "page_size": 20}
+    result = service.query_books(cfg)
+    tree = result["category_tree"]
+    assert len(tree) == 1
+    children = tree[0]["children"]
+    assert [c["id"] for c in children] == [571, 572, service.unclassified_id(33)]
+    assert children[-1]["virtual"] is True
+    assert children[-1]["name"] == "未分类"
+    # The bucket is display-only: it must not inflate real category stats.
+    assert result["subcat_total"] == 2
+    assert result["subcat_covered"] == 2
+
+
+def test_child_counts_sum_exactly_to_parent(subcat_digest):
+    cfg = {"max_books": 500, "page_size": 20}
+    counts = service.query_books(cfg)["category_counts"]
+    parent = counts["33"]
+    children = sum(
+        counts.get(str(k), 0)
+        for k in (571, 572, service.unclassified_id(33))
+    )
+    assert parent == 3
+    assert children == parent
+    assert counts[service.unclassified_id(33)] == 1
+
+
+def test_filter_by_unclassified_bucket(subcat_digest):
+    cfg = {"max_books": 500, "page_size": 20}
+    bucket = service.unclassified_id(33)
+    only = service.query_books(cfg, category=bucket)
+    assert [b["book_key"] for b in only["items"]] == ["c"]
+    # Combining a virtual bucket with a real child is a normal multi-select.
+    mixed = service.query_books(cfg, category=f"571,{bucket}")
+    assert [b["book_key"] for b in mixed["items"]] == ["a", "c"]
+    # A parent still includes its unfilled books (regression guard).
+    parent = service.query_books(cfg, category="33")
+    assert {b["book_key"] for b in parent["items"]} == {"a", "b", "c"}
+
+
+def test_virtual_id_never_leaks_into_numeric_filters(subcat_digest):
+    cfg = {"max_books": 500, "page_size": 20}
+    result = service.query_books(cfg, category=service.unclassified_id(33))
+    assert result["total"] == 1
+    assert all(not b["subcategory_ids"] for b in result["items"])
+
+
+def test_multi_level_breadcrumb_counts_once():
+    # If a future mirror exposes a breadcrumb with several real child ids,
+    # the book still contributes to exactly one child count.
+    books = [{"category_id": 33, "subcategory_ids": [571, 572]}]
+    counts = service._category_counts(books, {33: {571, 572}})
+    assert counts["33"] == 1
+    assert counts["572"] == 1
+    assert counts.get("571", 0) == 0
+    assert sum(
+        counts.get(k, 0)
+        for k in ("571", "572", service.unclassified_id(33))
+    ) == 1

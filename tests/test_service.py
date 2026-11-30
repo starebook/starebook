@@ -107,7 +107,18 @@ def test_stats_fields(monkeypatch):
     r = service.query_books(cfg)
     assert r["clicked_total"] == 1
     assert r["total"] == 3
-    assert r["category_counts"] == {"1": 2, "2": 1}
+    # Unfilled books now land in each parent's virtual "未分类" bucket, so the
+    # sum of a group's children always equals its parent count.
+    assert r["category_counts"] == {
+        "1": 2, "2": 1,
+        service.unclassified_id(1): 2,
+        service.unclassified_id(2): 1,
+    }
+    for group in r["category_tree"]:
+        assert sum(
+            r["category_counts"].get(str(c["id"]), 0)
+            for c in group["children"]
+        ) == r["category_counts"][str(group["id"])]
 
 
 def test_language_picker_priority():

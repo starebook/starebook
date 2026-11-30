@@ -63,8 +63,9 @@ main{max-width:1200px;margin:18px auto;padding:0 20px}
 .busy-strip[hidden]{display:none}
 .busy-strip::after{content:'';display:inline-block;width:8px;height:8px;margin-left:8px;border-radius:50%;background:#2563eb;animation:pulse 1s infinite}
 @keyframes pulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
-.subcat-strip{background:#f5f3ff;border-color:#ddd6fe;color:#6d28d9;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.subcat-strip{background:#f5f3ff;border-color:#ddd6fe;color:#6d28d9;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:34px;box-sizing:border-box;line-height:20px}
 .subcat-strip[hidden]{display:none}
+.subcat-strip span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .subcat-strip::after{display:none}
 .subcat-strip button{background:#fff;color:#6d28d9;border-color:#c4b5fd}
 .lightbox{position:fixed;inset:0;background:rgba(15,23,42,.88);display:flex;align-items:center;justify-content:center;z-index:30;cursor:zoom-out;padding:24px}
@@ -116,6 +117,8 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .cat-parent{font-weight:600;display:inline-flex;gap:6px;align-items:center}
 .cat-kids{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:2px 12px;padding:6px 0 0 20px}
 .cat-child{display:flex;gap:6px;align-items:center;font-size:12px}
+.cat-child.cat-virtual{opacity:.68}
+.cat-child.cat-virtual .hint{font-style:normal}
 .cat-child input,.cat-parent input,.lang-chip input{margin:0;width:auto;height:auto}
 .cat-child .hint,.cat-parent .hint{margin:0}
 .stats{margin-top:9px;padding:6px 10px;background:#f8fafc;border-radius:6px;color:#475569;font-size:12px}
@@ -168,12 +171,12 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
       <b>切换地址</b>
       <div class="row">
         <button class="mini" id="checkAll">检查连通性</button>
-        <button class="ghost mini" id="discover">从公开列表获取地址</button>
+        <button class="ghost mini" id="discover">获取最新地址</button>
         <button class="ghost mini" id="switchClose">关闭</button>
       </div>
     </div>
     <div class="switch-status" id="allCheckStatus"></div>
-    <div class="hint" id="sourceInfo" style="padding:5px 18px 0"></div>
+    <div class="hint" id="discoverInfo" style="padding:5px 18px 0"></div>
     <div id="addressList" class="switch-body"></div>
   </div>
 </div>
@@ -258,8 +261,12 @@ function renderSelectedCats(){
   if(!ids.length||!state.view){box.hidden=true;box.innerHTML='';return}
   const names=new Map();
   for(const g of state.view.category_tree||[]){
-    names.set(String(g.id),g.zh||g.name);
-    for(const c of g.children||[])names.set(String(c.id),c.zh||c.name);
+    const gname=g.zh||g.name;
+    names.set(String(g.id),gname);
+    for(const c of g.children||[])
+      // Every group has its own "未分类" bucket; prefix the parent name so
+      // chips from different groups are not indistinguishable.
+      names.set(String(c.id),c.virtual?`${gname} · ${c.zh||c.name}`:(c.zh||c.name));
   }
   box.hidden=false;
   // Keep 清空 next to the label so it is always visible even when the chip
@@ -283,20 +290,33 @@ function renderCoverage(d){
   if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
   $('coverage').textContent=parts.join(' · ');
 }
+let lastSubcatHtml=null;
 function renderSubcatStrip(s){
   const el=$('subcatStrip');
+  let html='',hidden=true;
   if(s.state==='running'){
-    el.hidden=false;
-    el.innerHTML=`<span>正在补全分类信息 ${s.done}/${s.total}（成功 ${s.filled}，失败 ${s.failed}）；仅首次需要，之后自动增量。</span><button class="ghost mini" id="subcatCancel">停止补全</button>`;
-    $('subcatCancel').onclick=async()=>{await api('/api/subcat/cancel',{method:'POST'})};
+    hidden=false;
+    html=`<span>正在补全分类信息 ${s.done}/${s.total}（成功 ${s.filled}，失败 ${s.failed}）；仅首次需要，之后自动增量。</span><button class="ghost mini" id="subcatCancel">停止补全</button>`;
   }else if(s.state==='cancelled'){
-    el.hidden=false;
-    el.innerHTML=`<span>分类补全已停止（${s.filled}/${s.total} 本已完成），下次刷新会继续补未完成的书。</span><button class="ghost mini" id="subcatResume">继续补全</button>`;
-    $('subcatResume').onclick=async()=>{await api('/api/subcat/start',{method:'POST'});pollSubcat()};
-  }else{
-    el.hidden=true;el.innerHTML='';
+    hidden=false;
+    html=`<span>分类补全已停止（${s.filled}/${s.total} 本已完成），下次刷新会继续补未完成的书。</span><button class="ghost mini" id="subcatResume">继续补全</button>`;
+  }else if(s.stalled){
+    hidden=false;
+    html=`<span>分类补全暂时没有进展（已完成 ${s.done}/${s.total} 本），已自动停止，可点右侧重试；不影响正常浏览。</span><button class="ghost mini" id="subcatRetry">重试补全</button>`;
   }
+  if(el.hidden!==hidden)el.hidden=hidden;
+  // Rebuilding innerHTML on every 900ms poll destroyed the button and caused
+  // visible page jumps. Only touch the DOM when the text actually changes.
+  if(html!==lastSubcatHtml){el.innerHTML=html;lastSubcatHtml=html}
 }
+// Event delegation survives innerHTML rewrites, so no re-binding per poll.
+$('subcatStrip').addEventListener('click',async e=>{
+  const id=e.target&&e.target.id;
+  if(id==='subcatCancel'){await api('/api/subcat/cancel',{method:'POST'});pollSubcat()}
+  else if(id==='subcatResume'||id==='subcatRetry'){
+    await api('/api/subcat/start',{method:'POST'});state.subcatDone=false;pollSubcat()
+  }
+});
 async function pollSubcat(){
   if(state.subcatTimer)return;
   const tick=async()=>{
@@ -307,7 +327,9 @@ async function pollSubcat(){
     if(state.subcatTimer){clearInterval(state.subcatTimer);state.subcatTimer=null}
     if(s.state==='done'&&!state.subcatDone){
       state.subcatDone=true;
-      await load();  // one silent refresh; subcategory labels/results appear
+      // A stalled task must NOT silently reload: that would immediately start
+      // a new backfill and make the strip flash again.
+      if(!s.stalled)await load();  // one silent refresh; labels/results appear
     }
     return false;
   };
@@ -325,8 +347,15 @@ function openPicker(kind){
   $('pickerSearch').hidden=kind!=='category';$('pickerSearch').value='';
   const sub=(state.view&&state.view.subcat)||{};
   const note=$('pickerNote');
-  note.hidden=kind!=='category'||sub.state!=='running';
-  if(!note.hidden)note.innerHTML='<span class="warn">小类信息正在后台补全，选中某个小类时结果可能暂时不完整；补全完成后列表会自动刷新。</span>';
+  note.hidden=kind!=='category';
+  if(!note.hidden){
+    const missing=(state.view&&state.view.subcat_missing)||0;
+    let txt='括号内为可筛出的本数；每个大类下的「未分类」收录尚未识别二级分类的书，因此各小类之和等于大类本数';
+    if(missing)txt+=`（当前共 ${missing} 本待补全）`;
+    txt+='。';
+    if(sub.state==='running')txt+='<br><span class="warn">分类信息正在后台补全，「未分类」里的书会自动归入具体小类；补全完成后列表会自动刷新。</span>';
+    note.innerHTML=txt;
+  }
   renderPicker();$('pickerModal').hidden=false;
 }
 function syncCatParents(){
@@ -362,7 +391,9 @@ function renderPicker(){
       for(const c of kids){
         const ck=state.draftCats.has(String(c.id));
         const czh=c.zh?`${esc(c.zh)} · `:'';
-        html+=`<label class="cat-child"><input type="checkbox" data-cat="${c.id}" ${ck?'checked':''}>${czh}${esc(c.name)} <span class="hint">(${counts[c.id]||0})</span></label>`;
+        const cls=c.virtual?'cat-child cat-virtual':'cat-child';
+        const mark=c.virtual?' <span class="hint">待补全</span>':'';
+        html+=`<label class="${cls}"><input type="checkbox" data-cat="${esc(c.id)}" ${ck?'checked':''}>${czh}${esc(c.name)} <span class="hint">(${counts[c.id]||0})</span>${mark}</label>`;
       }
       html+='</div></div>';
     }
@@ -441,21 +472,11 @@ $('refreshBtn').onclick=async()=>{
 };
 
 function renderAddrList(d){
-  const sources=d.sources||[],info=d.discover_info||{};
-  const sourceLinks=sources.length
-    ?sources.map((s,i)=>{
-      const hit=(info.sources||[]).find(x=>x.url===s)||{};
-      const updated=hit.updated_at?'更新于 '+String(hit.updated_at).slice(0,10):'更新时间未知';
-      const status=!info.checked_at?'尚未检查':(hit.ok?`发现 ${hit.domains||0} 个`:'获取失败：'+(hit.error||'未知'));
-      return `<a href="${esc(s)}" target="_blank" rel="noopener">列表 ${i+1}</a>（${updated}；${esc(status)}）`;
-    }).join(' · ')
-    :'未配置';
+  const info=d.discover_info||{};
   const when=info.checked_at?new Date(info.checked_at*1000).toLocaleString('zh-CN',{hour12:false}):'';
-  const summary=info.checked_at
-    ?`<br>本次获取：发现 ${info.found||0} 个地址，新增 ${info.added||0} 个（${when}）`
-    :'<br>尚未获取过，点顶部“从公开列表获取地址”试一次';
-  $('sourceInfo').innerHTML='公开列表来源：'+sourceLinks+summary+
-    '<br>来源是第三方 GitHub README，由维护者决定是否更新，可能长期不变；可手动添加地址，或在 config.json 的 sources 增删来源。';
+  $('discoverInfo').innerHTML=info.checked_at
+    ?`本次获取：发现 ${info.found||0} 个地址，新增 ${info.added||0} 个（${when}）`
+    :'点顶部「获取最新地址」更新地址池';
   const pm=Object.fromEntries(d.probes.map(p=>[p.url,p]));
   const results=(state.allTask&&state.allTask.results)||[];
   const sorted=[...d.pool].sort((a,b)=>{
@@ -617,7 +638,7 @@ $('discover').onclick=async()=>{
     await load();
   }finally{
     b.disabled=false;chk.disabled=false;
-    b.textContent='从公开列表获取地址';chk.textContent='检查连通性';
+    b.textContent='获取最新地址';chk.textContent='检查连通性';
   }
 };
 $('settingsBtn').onclick=()=>{$('settingsModal').hidden=false};
@@ -642,13 +663,19 @@ load();
 
 
 def _discover_info() -> dict | None:
+    """Public summary only. Never expose the configured source URLs to the UI.
+
+    Sources are an implementation detail that may change; the panel only needs
+    the result of the last fetch (counts and time).
+    """
     raw = store.get_meta("discover_info")
     if not raw:
         return None
     try:
-        return json.loads(raw)
+        info = json.loads(raw)
     except json.JSONDecodeError:
         return None
+    return {k: info.get(k) for k in ("checked_at", "found", "added")}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -693,7 +720,6 @@ def view(
         "pool": [item["url"] for item in cfg.get("pool", [])],
         "probes": probes,
         "proxy": cfg.get("proxy", ""),
-        "sources": cfg.get("sources", []),
         "discover_info": _discover_info(),
         "last_check": last_check,
         "max_books": int(cfg.get("max_books", 500)),
@@ -747,7 +773,13 @@ def update_config(payload: ProxyPayload) -> dict:
 def discover() -> dict:
     cfg = load_config()
     detail = addresses.discover_detail(cfg)
-    return {"ok": True, **detail}
+    info = detail.get("info", {})
+    # Keep source URLs server-side; the UI only needs the aggregate result.
+    return {
+        "ok": True,
+        "added": detail.get("added", []),
+        "info": {k: info.get(k) for k in ("checked_at", "found", "added")},
+    }
 
 
 @app.post("/api/address")
@@ -799,7 +831,7 @@ def subcat_cancel() -> dict:
 def subcat_start() -> dict:
     cfg = load_config()
     digest = service.build_digest(cfg)
-    return subcat.ensure_started(digest.get("books", []), cfg)
+    return subcat.ensure_started(digest.get("books", []), cfg, manual=True)
 
 
 @app.post("/api/click")

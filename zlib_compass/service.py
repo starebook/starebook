@@ -13,6 +13,16 @@ from .parser import large_cover, parse_books, parse_category_tree
 # original alphabetical order.
 LANGUAGE_PRIORITY = ["中文", "繁体字", "英语", "日语", "汉语", "法语"]
 
+# Virtual subcategory id. A book whose breadcrumb has not been backfilled yet
+# is filed under "<prefix><parent id>", so every top-level group satisfies
+# sum(visible children) == parent count. It is a string on purpose: it can
+# never collide with a real numeric category id from the source site.
+UNCLASSIFIED_PREFIX = "unclassified:"
+
+
+def unclassified_id(parent_id) -> str:
+    return f"{UNCLASSIFIED_PREFIX}{parent_id}"
+
 
 def sorted_languages(values) -> list[str]:
     languages = sorted(set(values))
@@ -197,6 +207,7 @@ def query_books(
     category_tree = []
     child_meta: dict[int, dict] = {}
     parent_ids: set[int] = set()
+    parent_children: dict[int, set[int]] = {}
     for node in digest.get("category_tree", []):
         item = dict(node)
         item["zh"] = i18n.translate(node.get("name", "")) or node.get("zh", "")
@@ -204,14 +215,25 @@ def query_books(
             {**child, "zh": i18n.translate(child.get("name", "")) or child.get("zh", "")}
             for child in node.get("children", [])
         ]
-        category_tree.append(item)
         parent_ids.add(node["id"])
+        parent_children[node["id"]] = {c["id"] for c in item["children"]}
         for child in item["children"]:
             child_meta[child["id"]] = {
                 "name": child["name"],
                 "zh": child.get("zh", "") or child["name"],
                 "parent_id": node["id"],
             }
+        # A virtual bucket for books whose breadcrumb is not backfilled yet.
+        # Appended LAST and deliberately kept out of child_meta / parent_children:
+        # it is a display-only node, not a real category id. This keeps
+        # subcat_total, subcat_covered and subcategory filtering unchanged.
+        item["children"].append({
+            "id": unclassified_id(node["id"]),
+            "name": "未分类",
+            "zh": "",
+            "virtual": True,
+        })
+        category_tree.append(item)
 
     # Subcategory ids are static book attributes cached across refreshes.
     # Books not backfilled yet keep the parent-category label as a fallback.
@@ -240,17 +262,32 @@ def query_books(
         wanted = {x.strip() for x in language.split(",") if x.strip()}
         books = [b for b in books if b["language"] in wanted]
     if category:
-        wanted_ids = {int(x) for x in category.split(",") if x.strip().isdigit()}
-        # Selecting a parent category also selects all of its children.
+        tokens = [x.strip() for x in category.split(",") if x.strip()]
+        wanted_ids = {int(x) for x in tokens if x.isdigit()}
+        # Virtual "未分类" buckets are string ids; collect them separately so
+        # they never leak into the numeric id sets above.
+        wanted_unclassified = {
+            int(x[len(UNCLASSIFIED_PREFIX):]) for x in tokens
+            if x.startswith(UNCLASSIFIED_PREFIX)
+            and x[len(UNCLASSIFIED_PREFIX):].isdigit()
+        }
+        # Selecting a parent category also selects all of its real children.
         for node in category_tree:
             if node["id"] in wanted_ids:
-                wanted_ids.update(c["id"] for c in node.get("children", []))
+                wanted_ids.update(
+                    c["id"] for c in node.get("children", [])
+                    if not c.get("virtual")
+                )
         wanted_parents = {i for i in wanted_ids if i in parent_ids}
         wanted_children = wanted_ids - wanted_parents
         books = [
             b for b in books
             if b["category_id"] in wanted_parents
             or bool(wanted_children & set(b.get("subcategory_ids", [])))
+            or (
+                b["category_id"] in wanted_unclassified
+                and not b.get("subcategory_ids")
+            )
         ]
     if keyword:
         needle = keyword.strip().lower()
@@ -291,7 +328,7 @@ def query_books(
         "categories": digest["categories"],
         "category_tree": category_tree,
         "clicked_total": sum(1 for b in books if b["clicked"]),
-        "category_counts": _category_counts(books),
+        "category_counts": _category_counts(books, parent_children),
         "formats": sorted({b["format"] for b in all_books if b["format"]}),
         "languages": sorted_languages(b["language"] for b in all_books if b["language"]),
         "errors": digest["errors"],
@@ -304,16 +341,39 @@ def query_books(
         "subcat_total": len(child_meta),
         "subcat_filled": len(subcat_map),
         "digest_books": len(all_books),
+        # Books without a recognized subcategory are counted only in their
+        # parent group. Surfacing this number explains why a parent's count
+        # can exceed the sum of its visible children.
+        "subcat_missing": sum(1 for b in books if not b.get("subcategory_ids")),
     }
 
 
-def _category_counts(books: list[dict]) -> dict[str, int]:
-    """Count both parent groups and backfilled subcategories."""
+def _category_counts(
+    books: list[dict], parent_children: dict[int, set[int]] | None = None
+) -> dict[str, int]:
+    """Count parent groups, real subcategories and the virtual "未分类" bucket.
+
+    Each book contributes exactly ONE child count: its most specific
+    breadcrumb id that belongs to its own parent group, or the virtual
+    bucket when nothing was recognised. That is what makes
+    ``sum(child counts) == parent count`` hold for every group, instead of
+    double counting books with a multi-level breadcrumb.
+    """
     counts: dict[str, int] = {}
     for book in books:
         parent = str(book["category_id"])
         counts[parent] = counts.get(parent, 0) + 1
-        for sid in book.get("subcategory_ids", []):
-            key = str(sid)
-            counts[key] = counts.get(key, 0) + 1
+        ids = book.get("subcategory_ids", [])
+        assigned = None
+        if ids:
+            allowed = parent_children.get(book["category_id"]) if parent_children else None
+            if allowed is None:
+                assigned = ids[-1]
+            else:
+                for sid in reversed(ids):
+                    if sid in allowed:
+                        assigned = sid
+                        break
+        key = str(assigned) if assigned is not None else unclassified_id(parent)
+        counts[key] = counts.get(key, 0) + 1
     return counts
