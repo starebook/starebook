@@ -4,7 +4,7 @@ import json
 import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import addresses, i18n, store, subcat
+from . import addresses, i18n, ingested, store, subcat
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
 from .parser import large_cover, parse_books, parse_category_tree
@@ -252,6 +252,12 @@ def query_books(
             book["display_category"] = book["category"]
             book["display_category_zh"] = book["category_zh"] or book["category"]
 
+    # Register on the FULL digest pool (before filtering/paging), so a book's
+    # first-seen time never depends on which filter or page the user happens
+    # to be viewing. Switching addresses only clears digest caches; `ingested`
+    # lives in its own table and is keyed by the domain-independent book hash.
+    ingested.annotate(all_books, cfg)
+
     books = list(all_books)
     clicked = store.clicked_keys()
 
@@ -304,8 +310,12 @@ def query_books(
     #   This is the only key that gives a true global "newest added" across
     #   categories; category-local added_rank cannot be compared across feeds.
     # - published: the year shown on the source card, then newest id first.
+    # - ingested: local first-seen time (baseline books with an unknown real
+    #   date sort last), tie-broken by newest global id.
     if sort == "published":
         books.sort(key=lambda b: (b.get("year") or 0, b.get("global_id", 0)), reverse=True)
+    elif sort == "ingested":
+        books.sort(key=ingested.sort_key, reverse=True)
     else:
         books.sort(key=lambda b: b.get("global_id", 0), reverse=True)
 
@@ -328,6 +338,8 @@ def query_books(
         "categories": digest["categories"],
         "category_tree": category_tree,
         "clicked_total": sum(1 for b in books if b["clicked"]),
+        "ingested_new_total": sum(1 for b in books if b.get("is_new")),
+        "ingested_badge_hours": ingested.badge_hours(cfg),
         "category_counts": _category_counts(books, parent_children),
         "formats": sorted({b["format"] for b in all_books if b["format"]}),
         "languages": sorted_languages(b["language"] for b in all_books if b["language"]),

@@ -44,6 +44,13 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            -- Local first-seen registry. Independent of `cache` / `clicked`:
+            -- switching mirrors clears digest caches but must never reset this.
+            CREATE TABLE IF NOT EXISTS ingested (
+                book_key TEXT PRIMARY KEY,
+                first_seen_at REAL NOT NULL,
+                baseline INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
         # Migration: older databases lack the note column.
@@ -161,3 +168,56 @@ def get_meta(key: str, default: str | None = None) -> str | None:
     with connect() as conn:
         row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else default
+
+
+def register_ingested(
+    book_keys: list[str], baseline: bool = False, now: float | None = None
+) -> int:
+    """Register books once. Returns how many rows were actually new.
+
+    INSERT OR IGNORE is the whole point: first_seen_at is written a single
+    time and never updated, so refreshes, re-fetches and mirror switches can
+    never rewrite a book's ingest time or turn a stored baseline record into
+    a "new" one. ``now`` is injected by the caller so the write timestamp and
+    the badge-window comparison use exactly the same clock reading.
+    """
+    keys = list(dict.fromkeys(k for k in book_keys if k))
+    if not keys:
+        return 0
+    now = time.time() if now is None else now
+    flag = 1 if baseline else 0
+    inserted = 0
+    with connect() as conn:
+        for start in range(0, len(keys), 400):
+            chunk = keys[start : start + 400]
+            before = conn.total_changes
+            conn.executemany(
+                "INSERT OR IGNORE INTO ingested(book_key, first_seen_at, baseline) "
+                "VALUES (?, ?, ?)",
+                [(key, now, flag) for key in chunk],
+            )
+            inserted += conn.total_changes - before
+    return inserted
+
+
+def ingested_map(book_keys: list[str]) -> dict[str, dict]:
+    """Batch-read first-seen info for the given keys."""
+    keys = list(dict.fromkeys(k for k in book_keys if k))
+    result: dict[str, dict] = {}
+    for start in range(0, len(keys), 400):
+        chunk = keys[start : start + 400]
+        if not chunk:
+            continue
+        marks = ",".join("?" for _ in chunk)
+        with connect() as conn:
+            rows = conn.execute(
+                f"SELECT book_key, first_seen_at, baseline FROM ingested "
+                f"WHERE book_key IN ({marks})",
+                chunk,
+            ).fetchall()
+        for row in rows:
+            result[row["book_key"]] = {
+                "first_seen_at": row["first_seen_at"],
+                "baseline": bool(row["baseline"]),
+            }
+    return result

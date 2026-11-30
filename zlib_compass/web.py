@@ -78,6 +78,9 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;bord
 th{color:var(--muted);font-weight:500;font-size:12px}tr:hover{background:#f9fafb}
 .tag{display:inline-block;font-size:10px;padding:0 5px;border-radius:3px;background:#eef2ff;color:#3730a3;white-space:nowrap}
 .tag.seen{background:#f1f5f9;color:#475569}
+.tag.new{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}
+.ingest-label{white-space:nowrap}
+.ingest-hint{margin:0 0 8px}
 .book-title{display:flex;gap:7px;align-items:baseline;flex-wrap:wrap}
 .ok{color:var(--green)}.bad{color:var(--red)}.busy{color:var(--blue)}.warn{color:var(--amber)}
 a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
@@ -142,7 +145,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 </div>
 <div class="panel filter-panel">
   <div class="row">
-    <select id="sort"><option value="added">最新添加（站点全局 ID）</option><option value="published">出版时间（同年按最新添加）</option></select>
+    <select id="sort"><option value="added">最新添加（站点全局 ID）</option><option value="published">出版时间（同年按最新添加）</option><option value="ingested">入库时间（本地首次收录）</option></select>
     <button class="ghost mini" id="formatBtn">格式（全部）</button>
     <button class="ghost mini" id="langBtn">语言（全部）</button>
     <button class="ghost mini" id="catBtn">分类（全部）</button>
@@ -159,7 +162,8 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="busy-strip subcat-strip" id="subcatStrip" hidden></div>
 </div>
 <div class="panel table-panel">
-  <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"><tr class="skeleton"><td colspan="6">正在加载书单…</td></tr></tbody></table>
+  <div class="hint ingest-hint">「入库时间」是本地首次收录时间，与源站书籍更新时间无关；「新」角标表示最近刚收录到本地。</div>
+  <table><thead><tr><th>状态 / 书名 · 作者</th><th>入库时间</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"><tr class="skeleton"><td colspan="7">正在加载书单…</td></tr></tbody></table>
   <div class="pager"><button class="ghost" id="prev">上一页</button><span id="page"></span><button class="ghost" id="next">下一页</button></div>
 </div>
 </main>
@@ -530,17 +534,18 @@ async function load(force=false,busyText=''){
       $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
     }
     if(!$('proxy').value)$('proxy').value=d.proxy||'';
-    $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本`;
+    $('stats').textContent=`筛选结果 ${d.total} 本（上限 ${d.max_books||500}） · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本 · 新收录 ${d.ingested_new_total||0} 本`;
     renderCoverage(d);
     const sub=d.subcat||{state:'idle'};
     renderSubcatStrip(sub);
     if(sub.state==='running'){state.subcatDone=false;pollSubcat()}
     $('books').innerHTML=d.items.map(b=>`<tr>
-      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span><a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+      <td class="ingest-label"${b.ingested_exact?` title="本地首次收录：${esc(b.ingested_exact)}"`:''}>${esc(b.ingested_label||'—')}</td>
       <td>${b.display_category_zh?`${esc(b.display_category_zh)}<div class="hint">${esc(b.display_category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
     document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
       await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
-      const tag=a.parentElement.querySelector('.tag');tag.textContent='已跳转';tag.classList.add('seen');
+      const tag=a.parentElement.querySelector('.status-tag');tag.textContent='已跳转';tag.classList.add('seen');
       const parts=$('stats').textContent.split(' · ');parts[1]='已跳转 '+(parseInt(parts[1].replace(/\D/g,''))+1)+' 本';parts[2]='未跳转 '+(parseInt(parts[2].replace(/\D/g,''))-1)+' 本';$('stats').textContent=parts.join(' · ');
     }));
     document.querySelectorAll('#books img.cover').forEach(img=>img.onclick=e=>{
