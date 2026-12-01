@@ -66,11 +66,18 @@ HTML = r"""<!doctype html>
 <style>
 :root{--bg:#f7f8fa;--card:#fff;--line:#e5e7eb;--text:#1f2329;--muted:#6b7280;--blue:#2563eb;--green:#15803d;--red:#dc2626;--amber:#b45309}
 *{box-sizing:border-box}body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
-header{background:var(--card);border-bottom:1px solid var(--line);padding:11px 24px;display:flex;align-items:center;gap:14px;position:sticky;top:0;z-index:10;min-height:47px}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:11px 24px;display:flex;align-items:center;gap:14px;min-height:47px;flex-wrap:wrap}
 h1{font-size:17px;margin:0;font-weight:600}
 main{max-width:1200px;margin:18px auto;padding:0 20px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
-.filter-panel{position:sticky;top:47px;z-index:5;box-shadow:0 3px 12px rgba(15,23,42,.08)}
+.filter-panel{position:sticky;top:0;z-index:5;box-shadow:0 3px 12px rgba(15,23,42,.08)}
+/* Fetch time / coverage / subcat progress / errors scroll away with the list.
+   Only the filter controls and the stats line above stay pinned. */
+.meta-panel{padding:0 17px;margin:-4px 0 10px}
+.meta-line{display:flex;flex-wrap:wrap;gap:2px 14px}
+.meta-panel .hint{margin:4px 0 0}
+.meta-panel .busy-strip{margin-top:7px}
+#fetchedAt:empty,#coverage:empty,#status:empty{display:none}
 .table-panel{padding-top:4px}
 .selected-cats{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;max-height:96px;overflow:auto}
 .selected-cats[hidden]{display:none}
@@ -194,8 +201,12 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   </div>
   <div class="selected-cats" id="selectedCats" hidden></div>
   <div class="stats" id="stats">正在加载书单，请稍候…</div>
-  <div class="hint" id="fetchedAt" style="margin:4px 0 0"></div>
-  <div class="hint" id="coverage"></div>
+</div>
+<div class="meta-panel" id="metaPanel">
+  <div class="meta-line">
+    <div class="hint" id="fetchedAt"></div>
+    <div class="hint" id="coverage"></div>
+  </div>
   <div class="hint" id="status"></div>
   <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
   <div class="busy-strip subcat-strip" id="subcatStrip" hidden></div>
