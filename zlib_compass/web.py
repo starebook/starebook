@@ -156,14 +156,28 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .lang-chip.on{background:#eff6ff;border-color:#93c5fd;color:var(--blue)}
 .lang-chip input{margin:0;padding:0;width:auto;height:auto}
 .picker-body{max-height:58vh;overflow:auto}
-.cat-group{border-bottom:1px solid #f1f3f5;padding:8px 0}
-.cat-parent{font-weight:600;display:inline-flex;gap:6px;align-items:center}
+/* Colour is the primary signal in the picker: a class that actually has books
+   gets a blue accent bar + blue count pill, an empty one is greyed out. Without
+   this, 39 parents x ~20 children were all the same black text and only the
+   tiny "(0)" told them apart. */
+.cat-group{border-bottom:1px solid #f1f3f5;padding:8px 0 8px 10px;box-shadow:inset 3px 0 0 transparent}
+.cat-group.has-books{box-shadow:inset 3px 0 0 #93c5fd;background:#fbfcff}
+.cat-parent{font-weight:600;display:inline-flex;gap:6px;align-items:center;color:#111827}
+.cat-parent.cat-empty{color:#9ca3af}
 .cat-kids{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:2px 12px;padding:6px 0 0 20px}
-.cat-child{display:flex;gap:6px;align-items:center;font-size:12px}
+.cat-child{display:flex;gap:6px;align-items:center;font-size:12px;color:#374151}
+.cat-child.cat-empty{color:#9ca3af}
 .cat-child.cat-virtual{opacity:.68}
 .cat-child.cat-virtual .hint{font-style:normal}
-.cat-child input,.cat-parent input,.lang-chip input{margin:0;width:auto;height:auto}
+.cat-child input,.cat-parent input,.lang-chip input,.picker-check input{margin:0;width:auto;height:auto}
 .cat-child .hint,.cat-parent .hint{margin:0}
+.cat-count{display:inline-block;min-width:24px;text-align:center;padding:0 5px;border-radius:8px;font-size:11px;font-weight:600;line-height:16px;background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;font-variant-numeric:tabular-nums}
+.cat-parent .cat-count{background:#dbeafe;color:#1e40af;border-color:#93c5fd}
+.cat-count.zero{background:#f3f4f6;color:#9ca3af;border-color:#eceef0;font-weight:400}
+.picker-tools{display:flex;gap:10px;align-items:center;margin-bottom:8px}
+.picker-tools[hidden]{display:none}
+.picker-tools input#pickerSearch{flex:1;min-width:0}
+.picker-check{display:inline-flex;gap:5px;align-items:center;font-size:12px;color:#374151;white-space:nowrap;cursor:pointer;user-select:none}
 .stats{margin-top:9px;padding:6px 10px;background:#f8fafc;border-radius:6px;color:#475569;font-size:12px}
 .skeleton td{color:var(--muted);padding:18px 8px}
 .to-top{position:fixed;right:22px;bottom:22px;z-index:8;box-shadow:0 4px 16px rgba(15,23,42,.18)}
@@ -246,7 +260,10 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
         <button class="ghost mini" id="pickerClose">关闭</button>
       </div>
     </div>
-    <input id="pickerSearch" placeholder="搜索分类名称（中文 / English）" hidden style="width:100%;margin-bottom:8px">
+    <div class="picker-tools" id="pickerTools" hidden>
+      <input id="pickerSearch" placeholder="搜索分类名称（中文 / English）">
+      <label class="picker-check"><input type="checkbox" id="pickerOnlyHas">只看有书的分类</label>
+    </div>
     <div class="hint" id="pickerNote" hidden style="margin:0 0 8px"></div>
     <div class="picker-body" id="pickerBody"></div>
   </div>
@@ -274,7 +291,7 @@ let state = {
   applied:{sort:'added',fmt:'',language:'',category:'',keyword:''},
   draftFmts:new Set(), draftLangs:new Set(), draftCats:new Set(),
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
-  pickerKind:null, retrying:false, busyCount:1, firstLoad:true,
+  pickerKind:null, retrying:false, busyCount:1, firstLoad:true, onlyHasBooks:false,
   subcatTimer:null, subcatDone:false,
   zhTimer:null, zhDone:false,
   refreshTimer:null, refreshing:false, lastRowsHtml:'',
@@ -493,13 +510,14 @@ function updatePickerLabels(){
 function openPicker(kind){
   state.pickerKind=kind;
   $('pickerTitle').textContent={format:'选择格式（可多选）',language:'选择语言（可多选）',category:'选择分类（大类 / 小类，可多选）'}[kind];
-  $('pickerSearch').hidden=kind!=='category';$('pickerSearch').value='';
+  $('pickerTools').hidden=kind!=='category';$('pickerSearch').value='';
+  $('pickerOnlyHas').checked=!!state.onlyHasBooks;
   const sub=(state.view&&state.view.subcat)||{};
   const note=$('pickerNote');
   note.hidden=kind!=='category';
   if(!note.hidden){
     const missing=(state.view&&state.view.subcat_missing)||0;
-    let txt='括号内为可筛出的本数；每个大类下的「未分类」收录尚未识别二级分类的书，因此各小类之和等于大类本数';
+    let txt='蓝色数字为该类可筛出的本数，灰色类别本次没有抓到书（选了也筛不出结果）；每个大类下的「未分类」收录尚未识别二级分类的书，因此各小类之和等于大类本数';
     if(missing)txt+=`（当前共 ${missing} 本待补全）`;
     txt+='。';
     if(sub.state==='running')txt+='<br><span class="warn">分类信息正在后台补全，「未分类」里的书会自动归入具体小类；补全完成后列表会自动刷新。</span>';
@@ -522,6 +540,9 @@ function renderPicker(){
   const kind=state.pickerKind,d=state.view||{};
   if(kind==='category'){
     const counts=d.category_counts||{},needle=$('pickerSearch').value.trim().toLowerCase();
+    const onlyHas=!!state.onlyHasBooks;
+    const num=id=>counts[id]||0;
+    const badge=n=>`<span class="cat-count${n?'':' zero'}">${n}</span>`;
     let html='';
     for(const g of d.category_tree||[]){
       const parentHit=[g.name,g.zh||''].join(' ').toLowerCase().includes(needle);
@@ -529,20 +550,30 @@ function renderPicker(){
       // parent and child level. A parent match keeps all of its children.
       const kids=(g.children||[]).filter(c=>!needle||parentHit||
         [c.name,c.zh||''].join(' ').toLowerCase().includes(needle));
-      if(!kids.length)continue;
-      const all=g.children||[];
-      const picked=all.filter(c=>state.draftCats.has(String(c.id))).length;
-      const full=all.length>0&&picked===all.length;
+      const parentCount=num(g.id);
+      const shownKids=onlyHas?kids.filter(c=>num(c.id)>0):kids;
+      // "Only books with books" can empty a whole group; skip it entirely.
+      if(!shownKids.length)continue;
+      if(onlyHas&&!parentCount)continue;
+      const base=onlyHas?shownKids:(g.children||[]);
+      const picked=base.filter(c=>state.draftCats.has(String(c.id))).length;
+      const full=base.length>0&&picked===base.length;
       const on=state.draftCats.has(String(g.id))||full;
       const indet=!on&&picked>0;
       const zh=g.zh?`${esc(g.zh)} · `:'';
-      html+=`<div class="cat-group"><label class="cat-parent"><input type="checkbox" data-cat="${g.id}" data-indet="${indet?1:0}" ${on?'checked':''}>${zh}${esc(g.name)} <span class="hint">(${counts[g.id]||0})</span></label><div class="cat-kids">`;
-      for(const c of kids){
+      const pcls=`cat-parent${parentCount?'':' cat-empty'}`;
+      const ptitle=parentCount?'':' title="本次没有抓到该类别的书"';
+      html+=`<div class="cat-group${parentCount?' has-books':''}"><label class="${pcls}"${ptitle}><input type="checkbox" data-cat="${g.id}" data-indet="${indet?1:0}" ${on?'checked':''}>${zh}${esc(g.name)} ${badge(parentCount)}</label><div class="cat-kids">`;
+      for(const c of shownKids){
         const ck=state.draftCats.has(String(c.id));
         const czh=c.zh?`${esc(c.zh)} · `:'';
-        const cls=c.virtual?'cat-child cat-virtual':'cat-child';
+        const n=num(c.id);
+        const cls=['cat-child'];
+        if(c.virtual)cls.push('cat-virtual');
+        if(!n)cls.push('cat-empty');
         const mark=c.virtual?' <span class="hint">待补全</span>':'';
-        html+=`<label class="${cls}"><input type="checkbox" data-cat="${esc(c.id)}" ${ck?'checked':''}>${czh}${esc(c.name)} <span class="hint">(${counts[c.id]||0})</span>${mark}</label>`;
+        const ctitle=n?'':' title="本次没有抓到该类别的书"';
+        html+=`<label class="${cls.join(' ')}"${ctitle}><input type="checkbox" data-cat="${esc(c.id)}" ${ck?'checked':''}>${czh}${esc(c.name)} ${badge(n)}${mark}</label>`;
       }
       html+='</div></div>';
     }
@@ -583,6 +614,7 @@ $('formatBtn').onclick=()=>openPicker('format');
 $('langBtn').onclick=()=>openPicker('language');
 $('catBtn').onclick=()=>openPicker('category');
 $('pickerSearch').oninput=renderPicker;
+$('pickerOnlyHas').onchange=()=>{state.onlyHasBooks=$('pickerOnlyHas').checked;renderPicker()};
 $('pickerDone').onclick=$('pickerClose').onclick=()=>{$('pickerModal').hidden=true};
 $('pickerModal').onclick=e=>{if(e.target===$('pickerModal'))$('pickerModal').hidden=true};
 $('pickerAll').onclick=()=>{
