@@ -806,7 +806,13 @@ async function load(force=false,busyText=''){
     renderFetched(d);
     updateViewHint();
     if(d.zh_task)renderZhStrip(d.zh_task);
-    if(d.view==='zh'&&(d.zh_task.state==='running'||zhMeta.partial))pollZh();
+    // NOTE: read `partial` from the response, not from an undeclared local.
+    // A ReferenceError here used to abort load() before the table was
+    // redrawn, leaving the previous (all-language) rows on screen while the
+    // stats line already said 中文 N 本. Only the zh view reached this line,
+    // so the all view (and its language filter) looked fine.
+    const zhTask=d.zh_task||{},zhMeta=d.zh||{};
+    if(d.view==='zh'&&(zhTask.state==='running'||zhMeta.partial))pollZh();
     // A refresh started in another tab (or before a page reload) must keep
     // showing its progress strip instead of looking like nothing happened.
     if(d.refresh&&d.refresh.state==='running'){state.refreshing=true;$('refreshBtn').disabled=true;$('refreshBtn').textContent='检查中…';pollRefresh()}
