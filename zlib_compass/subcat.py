@@ -22,25 +22,39 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from bs4 import BeautifulSoup
 
 from . import store
-from .fetcher import fetch_page
+from .fetcher import RateLimited, fetch_page, is_rate_limited
 
 CACHE_PREFIX = "subcat:"
 # A failed book is cooled down for a short while. Without this, a book that
 # 404s (or a mirror that is rate limiting us) rejoins every single refresh and
 # the "正在补全" strip would never go away.
 FAIL_PREFIX = "subcat_fail:"
+# Throttled books need their own, much longer cooldown. A rate-limited mirror
+# answers EVERY detail page with a non-book body; treating that as an ordinary
+# 404 makes the whole pool rejoin the queue 30 minutes later, which looks like
+# a brand-new full backfill every time the panel is opened.
+RATE_PREFIX = "subcat_rate:"
 CATEGORY_LINK_RE = re.compile(r"/category/(\d+)")
+
+# Circuit breaker: once any detail page is throttled, stop the whole run and
+# keep automatic requests off until this wall-clock time. ``manual=True``
+# (the explicit retry button) is allowed to override it.
+_rate_paused_until = 0.0
 
 # A single global task: there is nothing to gain from two concurrent backfills
 # of the same book set, and one task keeps the UI progress simple.
 # ``updated_at`` is refreshed on every completed book, so a stalled task can be
 # detected without guessing from wall-clock batch durations.
 _task: dict = {
-    "state": "idle",       # idle | running | done | cancelled
+    "state": "idle",       # idle | running | done | cancelled | paused
     "total": 0,
     "done": 0,
     "filled": 0,
     "failed": 0,
+    "cached": 0,           # books skipped because their id is already cached
+    "fail_reasons": {},    # {"站点限流": 12, ...} for the current run
+    "rate_limited": False,
+    "retry_after": 0.0,    # seconds until an automatic retry is allowed
     "stalled": False,
     "stall_after": 90.0,
     "started_at": 0.0,
@@ -92,12 +106,18 @@ def get_map(books: list[dict], cfg: dict) -> dict[str, list[int]]:
 
 
 def _snapshot() -> dict:
+    # .get() keeps this safe when a test (or a hot reload) swaps in a leaner
+    # _task dict that predates the rate-limit fields.
     return {
         "state": _task["state"],
         "total": _task["total"],
         "done": _task["done"],
         "filled": _task["filled"],
         "failed": _task["failed"],
+        "cached": _task.get("cached", 0),
+        "fail_reasons": dict(_task.get("fail_reasons", {})),
+        "rate_limited": bool(_task.get("rate_limited", False)),
+        "retry_after": max(0.0, _rate_paused_until - time.time()),
         "stalled": _task["stalled"],
     }
 
@@ -140,30 +160,59 @@ def ensure_started(
     from /api/view must not restart a task that was just declared stalled,
     otherwise every page refresh would re-trigger the same hang.
     """
+    global _rate_paused_until
     known = get_map(books, cfg)
     cooldown = max(0.0, float(cfg.get("subcat_fail_cooldown_minutes", 30))) * 60
+    rate_cooldown = max(
+        0.0, float(cfg.get("subcat_rate_cooldown_minutes", 120))
+    ) * 60
     fail_keys = [f"{FAIL_PREFIX}{b['book_key']}" for b in books]
+    rate_keys = [f"{RATE_PREFIX}{b['book_key']}" for b in books]
     recent_fail = (
         set(store.get_cache_map(fail_keys, cooldown)) if cooldown > 0 else set()
+    )
+    recent_rate = (
+        set(store.get_cache_map(rate_keys, rate_cooldown))
+        if rate_cooldown > 0 else set()
     )
     pending = [
         b for b in books
         if b["book_key"] not in known
         and f"{FAIL_PREFIX}{b['book_key']}" not in recent_fail
+        and f"{RATE_PREFIX}{b['book_key']}" not in recent_rate
     ]
     with _lock:
         _collect_stalled()
+        now = time.time()
+        # A throttled mirror must not be hammered by every page refresh. The
+        # circuit breaker holds automatic starts until the pause expires; the
+        # explicit retry button (manual=True) can still override it.
+        paused_for = _rate_paused_until - now
+        if paused_for > 0 and not manual:
+            _task.update(
+                state="paused", cached=len(known), rate_limited=True,
+                retry_after=paused_for,
+            )
+            return _snapshot()
+        if manual:
+            # The user explicitly asked to retry: clear the breaker so a
+            # successful run is not reported as paused afterwards.
+            _rate_paused_until = 0.0
+        elif _rate_paused_until <= now:
+            _rate_paused_until = 0.0
         if _task["state"] == "running" or not pending:
-            if not pending and _task["state"] != "running":
+            if not pending and _task["state"] not in ("running", "paused"):
                 _task["state"] = "done"
+                _task["cached"] = len(known)
             return _snapshot()
         if _task["stalled"] and not manual:
             return _snapshot()
         _task.update(
             state="running", total=len(pending), done=0, filled=0, failed=0,
-            stalled=False,
+            cached=len(known), fail_reasons={}, rate_limited=False,
+            retry_after=0.0, stalled=False,
             stall_after=max(30.0, float(cfg.get("subcat_stall_seconds", 90))),
-            started_at=time.time(), updated_at=time.time(),
+            started_at=now, updated_at=now,
             cancel=threading.Event(),
         )
         event = _task["cancel"]
@@ -180,19 +229,46 @@ def _fetch_one(book: dict, cfg: dict) -> tuple[str, list[int]]:
     return book["book_key"], parse_subcategory(html_text)
 
 
+def _classify_failure(exc: BaseException | None) -> str:
+    """Bucket a failed detail-page request so the UI can explain WHY."""
+    if exc is None:
+        return "其它"
+    if isinstance(exc, RateLimited) or is_rate_limited(str(exc)):
+        return "站点限流"
+    text = str(exc).lower()
+    if "timeout" in text or "timed out" in text or "超时" in text:
+        return "请求超时"
+    if "pow" in text or "验证" in text or "challenge" in text:
+        return "浏览器验证"
+    if "http" in text or "404" in text or "403" in text:
+        return "HTTP 错误"
+    return "其它"
+
+
+def _bump_reason(kind: str, count: int = 1) -> None:
+    reasons = _task.setdefault("fail_reasons", {})
+    reasons[kind] = reasons.get(kind, 0) + count
+
+
 def _run(books: list[dict], cfg: dict, event: threading.Event) -> None:
+    global _rate_paused_until
     workers = max(1, min(10, int(cfg.get("subcat_workers", 6))))
     batch_size = max(1, int(cfg.get("subcat_batch_size", 30)))
     pause = max(0.0, float(cfg.get("subcat_batch_pause", 0.5)))
     req_timeout = float(cfg.get("timeout", 15)) + 10
+    rate_cooldown = max(
+        0.0, float(cfg.get("subcat_rate_cooldown_minutes", 120))
+    ) * 60
+    rate_stop = False
 
     try:
         for start in range(0, len(books), batch_size):
-            if event.is_set():
+            if event.is_set() or rate_stop:
                 break
             chunk = books[start : start + batch_size]
             writes: list[tuple[str, str]] = []
             fail_writes: list[tuple[str, str]] = []
+            rate_writes: list[tuple[str, str]] = []
             # curl_cffi has its own timeout; this is a backstop for the rare
             # case where a connection hangs without ever firing it. Without
             # it, one hung request would freeze the ENTIRE batch at 0/N.
@@ -201,16 +277,17 @@ def _run(books: list[dict], cfg: dict, event: threading.Event) -> None:
             )
             pool = ThreadPoolExecutor(max_workers=workers)
             futures = {}
+            batch_rate = False
             try:
                 futures = {pool.submit(_fetch_one, b, cfg): b for b in chunk}
                 for future in as_completed(futures, timeout=batch_timeout):
                     book = futures[future]
                     key = book["book_key"]
-                    ids = None
+                    ids, err = None, None
                     try:
                         _, ids = future.result()
-                    except Exception:
-                        ids = None
+                    except Exception as exc:
+                        err = exc
                     # Progress is per BOOK, not per batch. The old code added
                     # len(chunk) only after every request in the batch had
                     # finished, so the strip sat at 0/N for the whole batch.
@@ -225,13 +302,34 @@ def _run(books: list[dict], cfg: dict, event: threading.Event) -> None:
                             writes.append((f"{CACHE_PREFIX}{key}", json.dumps(ids)))
                             _task["filled"] += 1
                         else:
-                            fail_writes.append((f"{FAIL_PREFIX}{key}", "1"))
+                            kind = _classify_failure(err)
+                            _bump_reason(kind)
                             _task["failed"] += 1
+                            if kind == "站点限流":
+                                rate_writes.append((f"{RATE_PREFIX}{key}", "1"))
+                                batch_rate = True
+                            else:
+                                fail_writes.append((f"{FAIL_PREFIX}{key}", "1"))
+                    if batch_rate:
+                        # One throttled page means the mirror is throttling
+                        # this IP as a whole. Finishing the batch would just
+                        # produce dozens of identical failures.
+                        break
+                if batch_rate:
+                    outstanding = sum(1 for f in futures if not f.done())
+                    with _lock:
+                        _task["done"] += outstanding
+                        _task["failed"] += outstanding
+                        _bump_reason("站点限流", outstanding)
+                        _task["updated_at"] = time.time()
+                    for f in futures:
+                        f.cancel()
             except FutureTimeout:
                 outstanding = sum(1 for f in futures if not f.done())
                 with _lock:
                     _task["done"] += outstanding
                     _task["failed"] += outstanding
+                    _bump_reason("请求超时", outstanding)
                     _task["updated_at"] = time.time()
                 for f in futures:
                     f.cancel()
@@ -247,6 +345,7 @@ def _run(books: list[dict], cfg: dict, event: threading.Event) -> None:
                     with _lock:
                         _task["filled"] -= len(writes)
                         _task["failed"] += len(writes)
+                        _bump_reason("写入失败", len(writes))
                     fail_writes.extend(
                         (f"{FAIL_PREFIX}{k[len(CACHE_PREFIX):]}", "1")
                         for k, _ in writes
@@ -256,6 +355,20 @@ def _run(books: list[dict], cfg: dict, event: threading.Event) -> None:
                     store.set_cache_many(fail_writes)
                 except Exception:
                     pass
+            if rate_writes:
+                try:
+                    store.set_cache_many(rate_writes)
+                except Exception:
+                    pass
+            if batch_rate:
+                # Circuit breaker: stop the run and keep automatic page loads
+                # from immediately starting a fresh full backfill.
+                rate_stop = True
+                with _lock:
+                    _rate_paused_until = time.time() + rate_cooldown
+                    _task["rate_limited"] = True
+                    _task["retry_after"] = rate_cooldown
+                break
             # Gentle pacing between batches keeps a first-time 500-page
             # backfill from looking like a burst to the anti-bot layer.
             if pause and start + batch_size < len(books):
@@ -265,9 +378,15 @@ def _run(books: list[dict], cfg: dict, event: threading.Event) -> None:
         pass
     finally:
         with _lock:
-            # Cancelled before a batch started: report the remainder so the
-            # strip always reaches N/N instead of freezing mid-way.
+            # Cancelled/paused before a batch started: report the remainder so
+            # the strip always reaches N/N instead of freezing mid-way.
             if _task["done"] < _task["total"]:
                 _task["done"] = _task["total"]
-            _task["state"] = "cancelled" if event.is_set() else "done"
+            _task["state"] = (
+                "cancelled" if event.is_set()
+                else "paused" if rate_stop
+                else "done"
+            )
+            if rate_stop:
+                _task["rate_limited"] = True
             _task["updated_at"] = time.time()

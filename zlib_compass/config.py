@@ -43,6 +43,10 @@ DEFAULT_CONFIG = {
     "subcat_batch_size": 30,
     "subcat_batch_pause": 0.5,
     "subcat_cache_days": 30,
+    # A throttled detail page is not a 404: give it a much longer cooldown and
+    # pause the whole backfill for this long, so a rate-limited mirror does not
+    # turn every page load into another "full" backfill attempt.
+    "subcat_rate_cooldown_minutes": 120,
     # v1.2: how long the "新" badge stays visible for a freshly ingested book.
     # Display-only - it never filters, sorts or truncates the list.
     "ingest_badge_hours": 24,

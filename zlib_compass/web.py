@@ -108,6 +108,17 @@ th{color:var(--muted);font-weight:500;font-size:12px}tr:hover{background:#f9fafb
 a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
 .pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:12px}
 .hint{color:var(--muted);font-size:12px;margin-top:8px}
+/* Errors are collapsed to one line by default; 27 identical throttle messages
+   used to push the whole table below the fold. */
+.errbox{border:1px solid #fecaca;background:#fff7f7;color:#991b1b;border-radius:6px;padding:7px 10px;margin-top:8px;font-size:12px}
+.errbox .errhead{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.errbox .errhead span{flex:1;min-width:180px}
+.errbox button.link{background:transparent;border:0;color:#b45309;padding:0;font-size:12px;text-decoration:underline;cursor:pointer}
+.errdetail{margin-top:7px;padding-top:6px;border-top:1px solid #fecaca;max-height:150px;overflow:auto;line-height:1.7}
+.errdetail[hidden]{display:none}
+.errdetail ul{margin:0;padding-left:18px}
+.errdetail li{margin:2px 0;word-break:break-word}
+.errdetail .note{color:var(--muted);margin-top:5px}
 .current-url{font-family:ui-monospace,Menlo,monospace;font-size:18px;font-weight:600;color:var(--blue);word-break:break-all;text-decoration:none}
 .current-url:hover{text-decoration:underline}
 .refresh-btn{background:#fff;border-color:#f59e0b;color:#b45309}
@@ -255,7 +266,8 @@ let state = {
   pickerKind:null, retrying:false, busyCount:1, firstLoad:true,
   subcatTimer:null, subcatDone:false,
   zhTimer:null, zhDone:false,
-  refreshTimer:null, refreshing:false, lastRowsHtml:''
+  refreshTimer:null, refreshing:false, lastRowsHtml:'',
+  errOpen:false
 };
 async function api(path, opts={}){const r=await fetch(path,opts);return r.json()}
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -406,9 +418,23 @@ let lastSubcatHtml=null;
 function renderSubcatStrip(s){
   const el=$('subcatStrip');
   let html='',hidden=true;
+  // Show WHY books fail instead of a bare "失败 N", and show how many books
+  // were skipped because their subcategory is already cached. Both make the
+  // incremental behaviour visible instead of looking like a daily full run.
+  const reasons=Object.entries(s.fail_reasons||{}).sort((a,b)=>b[1]-a[1]);
+  const reasonTxt=reasons.length
+    ? `（原因：${reasons.slice(0,2).map(r=>r[0]+' '+r[1]).join('、')}${reasons.length>2?' 等':''}）`
+    : '';
+  const cached=s.cached?`已缓存 ${s.cached} 本直接跳过；`:'';
   if(s.state==='running'){
     hidden=false;
-    html=`<span>正在补全分类信息 ${s.done}/${s.total}（成功 ${s.filled}，失败 ${s.failed}）；仅首次需要，之后自动增量。</span><button class="ghost mini" id="subcatCancel">停止补全</button>`;
+    const plain=`正在补全分类信息 ${s.done}/${s.total}（成功 ${s.filled}，失败 ${s.failed}）${reasonTxt}；${cached}只补没有缓存结果的书。`;
+    html=`<span title="${esc(plain)}">${plain}</span><button class="ghost mini" id="subcatCancel">停止补全</button>`;
+  }else if(s.state==='paused'){
+    hidden=false;
+    const mins=Math.max(1,Math.ceil((s.retry_after||0)/60));
+    const plain=`站点限流，分类补全已暂停（本次成功 ${s.filled} 本）；${cached}约 ${mins} 分钟后刷新页面会自动继续，不影响已有书单。`;
+    html=`<span title="${esc(plain)}">${plain}</span><button class="ghost mini" id="subcatRetry">立即重试</button>`;
   }else if(s.state==='cancelled'){
     hidden=false;
     html=`<span>分类补全已停止（${s.filled}/${s.total} 本已完成），下次刷新会继续补未完成的书。</span><button class="ghost mini" id="subcatResume">继续补全</button>`;
@@ -737,15 +763,34 @@ async function load(force=false,busyText=''){
     const errors=d.errors||[],notes=d.notes||[];
     let statusHtml='';
     if(errors.length){
-      statusHtml = d.stale
-        ? `${esc(errors.slice(0,2).join('；'))}${errors.length>2?`（另 ${errors.length-2} 项）`:''}`
+      // One-line summary by default. The per-class error strings (often 27
+      // identical throttle messages) live in a collapsible, scrollable box.
+      // For a stale fallback the first line is the actionable cause, so it is
+      // always shown; the remaining detail is collapsible.
+      const lead=d.stale
+        ? esc(errors[0])
         : (d.total>0
-          ? `部分分类抓取失败（${errors.length} 项），下方显示其余 ${d.total} 本：${esc(errors.join('；'))}`
-          : `抓取失败：${esc(errors.join('；'))}`);
-      statusHtml += '<br>地址可能是临时波动，可重试。<button class="mini" id="retryBtn" style="margin-top:6px">重试抓取</button>';
+          ? `部分分类抓取失败（${errors.length} 项），下方显示其余 ${d.total} 本`
+          : `抓取失败（${errors.length} 项）`);
+      const extra=d.stale?errors.slice(1):errors;
+      const n=extra.length+notes.length;
+      const detail=(extra.length?`<ul>${extra.map(e=>`<li>${esc(e)}</li>`).join('')}</ul>`:'')
+        +(notes.length?`<div class="note">${notes.map(x=>`<div>${esc(x)}</div>`).join('')}</div>`:'');
+      statusHtml=`<div class="errbox"><div class="errhead"><span>${lead}</span>`
+        +(n?`<button class="link" id="errToggle" data-n="${n}">${state.errOpen?'收起详情':'展开详情'}（${n}）</button>`:'')
+        +`<button class="mini" id="retryBtn">重试抓取</button></div>`
+        +(n?`<div class="errdetail" id="errDetail"${state.errOpen?'':' hidden'}>${detail}</div>`:'')
+        +`</div>`;
+    }else if(notes.length){
+      statusHtml=`<div class="warn">${esc(notes.join('；'))}</div>`;
     }
-    if(notes.length)statusHtml+=`<div class="warn">${esc(notes.join('；'))}</div>`;
     $('status').innerHTML=statusHtml;
+    const toggle=$('errToggle');
+    if(toggle)toggle.onclick=()=>{
+      state.errOpen=!state.errOpen;
+      $('errDetail').hidden=!state.errOpen;
+      toggle.textContent=(state.errOpen?'收起详情':'展开详情')+`（${toggle.dataset.n}）`;
+    };
     if(errors.length)$('retryBtn').onclick=()=>{
       // Retry runs in the background too: the existing list stays visible.
       if(state.refreshing)return;
