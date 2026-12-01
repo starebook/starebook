@@ -6,7 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import addresses, i18n, ingested, store, subcat, zh_channel
+from . import addresses, i18n, ingested, library, store, subcat, zh_channel
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
 from .parser import large_cover, parse_books, parse_category_tree
@@ -95,51 +95,115 @@ def select_books(
     return chosen
 
 
-LAST_GOOD_PREFIX = "digest:lastgood:"
+# v1.3: a digest is a SNAPSHOT, not the book data. It stores only the ordered
+# list of stable book_uids plus the category tree and fetch metadata; the full
+# book objects live in the `books` library table. The key deliberately does NOT
+# include the mirror: books and categories are objective facts, so switching
+# mirrors must never invalidate the list or trigger a re-fetch.
+DIGEST_PREFIX = "digest:v5:"
+LAST_GOOD_PREFIX = "digest:lastgood:v5"
 # A last-good digest is kept far longer than the normal cache TTL on purpose:
 # a degraded fetch must be able to fall back to readable data even after the
 # user left the panel open for a whole day.
 LAST_GOOD_TTL = 7 * 86400
 
 
-def _last_good_key(base: str) -> str:
-    return f"{LAST_GOOD_PREFIX}{base}"
+def _digest_key(max_books: int) -> str:
+    return f"{DIGEST_PREFIX}{max_books}"
 
 
-def _last_good(base: str) -> dict | None:
-    raw = store.get_cache(_last_good_key(base), LAST_GOOD_TTL)
+def _last_good_key(base: str = "") -> str:
+    # `base` is accepted for call-site compatibility but intentionally ignored:
+    # there is one global last-good snapshot in v1.3.
+    return LAST_GOOD_PREFIX
+
+
+def _restore(data: dict, max_books: int | None = None) -> dict | None:
+    """Turn a snapshot into a full digest by restoring books from the library."""
+    if not data or not isinstance(data, dict):
+        return None
+    uids = data.get("book_uids")
+    if uids is None:
+        # Pre-v5 payload (a complete digest). No uid list -> cannot restore.
+        return None
+    books = library.get_books(list(uids))
+    if max_books:
+        books = books[:max_books]
+    return {**data, "books": books}
+
+
+def _snapshot_payload(
+    base: str, categories: list[dict], category_tree: list[dict],
+    books: list[dict], errors: list[str], notes: list[str],
+    parent_covered: int, fetched_at: float, stale: bool = False,
+    **extra,
+) -> dict:
+    return {
+        "base": base,
+        "categories": categories,
+        "category_tree": category_tree,
+        "book_uids": [library.book_uid(b) for b in books],
+        "errors": errors,
+        "notes": notes,
+        "parent_total": len(category_tree),
+        "parent_covered": parent_covered,
+        "stale": stale,
+        "fetched_at": fetched_at,
+        **extra,
+    }
+
+
+def _last_good(base: str = "") -> dict | None:
+    raw = store.get_cache(_last_good_key(), LAST_GOOD_TTL)
     if not raw:
         return None
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    return data if data.get("books") else None
+    restored = _restore(data)
+    return restored if restored and restored.get("books") else None
+
+
+def _save_snapshot(key: str, payload: dict) -> None:
+    store.set_cache(key, json.dumps(payload, ensure_ascii=False))
 
 
 def seed_last_good_from_cache(row: tuple[str, str, float] | None = None) -> bool:
-    """Keep the current book list across the cache-schema upgrade.
+    """Keep the current book list across the v1.3 cache-schema upgrade.
 
     The startup purge deletes old digest entries; without this, a user whose
     IP is being throttled at that exact moment would open the panel to an empty
-    list. Copying the newest existing digest into the last-good slot means the
-    first degraded fetch after the upgrade still has something to show.
-    ``row`` is read before the purge by the caller.
+    list. An old complete digest is imported into the library and converted to
+    a v5 snapshot. ``row`` is read before the purge by the caller.
     """
     found = row if row is not None else store.latest_cache("digest:")
     if not found:
         return False
     key, payload, fetched = found
-    if ":zh:" in key or ":lastgood:" in key:
+    if ":zh:" in key:
         return False
     try:
         data = json.loads(payload)
     except json.JSONDecodeError:
         return False
-    if not data.get("books") or not data.get("base"):
+    if isinstance(data, dict) and data.get("book_uids"):
+        # Already a v5 snapshot (e.g. written by a previous startup attempt).
+        _save_snapshot(_last_good_key(), data)
+        return True
+    books = data.get("books") if isinstance(data, dict) else None
+    if not books or not data.get("base"):
         return False
-    data.setdefault("fetched_at", fetched)
-    store.set_cache(_last_good_key(data["base"]), json.dumps(data, ensure_ascii=False))
+    base = data["base"]
+    library.normalize_books(books, base, fetched)
+    library.upsert(books, base, fetched)
+    snap = _snapshot_payload(
+        base, data.get("categories", []), data.get("category_tree", []), books,
+        data.get("errors", []), data.get("notes", []),
+        data.get("parent_covered", len({b["category_id"] for b in books})),
+        data.get("fetched_at") or fetched,
+    )
+    _save_snapshot(_last_good_key(), snap)
     return True
 
 
@@ -152,7 +216,7 @@ def _fallback_digest(base: str, max_books: int, errors: list[str], attempts: int
     the still-valid digest cache). Serving the previous pool plus an explicit
     warning is both truthful and usable.
     """
-    last = _last_good(base)
+    last = _last_good()
     if not last:
         return {
             "base": base, "categories": [], "books": [], "errors": errors,
@@ -194,22 +258,21 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     base = normalize_url(cfg["selected"])
     max_books = int(cfg.get("max_books", 500))
 
-    # v3: the cache key now includes the display cap. Raising max_books (500 ->
-    # 1900 reachable books) must not keep serving the old 500-book aggregate
-    # for another 30 minutes, and a per-cap key also means switching the cap
-    # back and forth never returns a stale slice.
-    # v4: the digest now carries a single global ``fetched_at`` and a degraded
-    # fetch falls back to the last complete pool. Older entries have neither,
-    # so a v3 hit would render a blank "when was this fetched" line.
-    digest_cache_key = f"digest:v4:{base}:{max_books}"
+    # v5: the digest is a global snapshot (uid list), NOT per mirror. The cap
+    # stays in the key so changing it never serves a stale slice. The mirror is
+    # intentionally absent: switching addresses must not invalidate the list.
+    digest_cache_key = _digest_key(max_books)
     if not force:
         ttl = int(cfg.get("cache_minutes", 30)) * 60
         cached = store.get_cache(digest_cache_key, ttl)
         if cached:
-            result = json.loads(cached)
+            try:
+                result = _restore(json.loads(cached), max_books)
+            except (json.JSONDecodeError, TypeError):
+                result = None
             # Never reuse an empty digest: that is what makes a healthy mirror
             # look like it "cannot fetch data" after an earlier transient error.
-            if result.get("books"):
+            if result and result.get("books"):
                 return result
 
     errors: list[str] = []
@@ -292,7 +355,7 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     # cap, but suddenly 300 books instead of 1900 is a throttled fetch, not a
     # smaller site. Coverage (not a magic ratio) decides: some classes returned
     # nothing AND the total shrank.
-    last = _last_good(base)
+    last = _last_good()
     if last and (not books or (empty_classes and len(books) < len(last.get("books", [])))):
         result = _fallback_digest(base, max_books, errors + notes, len(books))
         return result
@@ -311,19 +374,21 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
         except Exception:
             pass  # status bookkeeping must never break the book list
 
-    result = {
-        "base": base, "categories": categories, "category_tree": category_tree,
-        "books": books, "errors": errors, "notes": notes,
-        "parent_total": len(category_tree),
-        "parent_covered": len({b["category_id"] for b in books}),
-        "stale": False,
-        "fetched_at": fetched_at,
-    }
+    # Books are the source of truth. This is the ONLY place facts are written:
+    # new books are inserted, existing books keep their title/author/category
+    # and merely gain this mirror's ref. "检查新书" therefore adds, never
+    # rewrites, and switching mirrors changes no stored fact at all.
     if books:
-        payload = json.dumps(result, ensure_ascii=False)
-        store.set_cache(digest_cache_key, payload)
+        library.upsert(books, base, fetched_at)
+    snap = _snapshot_payload(
+        base, categories, category_tree, books, errors, notes,
+        len({b["category_id"] for b in books}), fetched_at,
+    )
+    result = {**snap, "books": books}
+    if books:
+        _save_snapshot(digest_cache_key, snap)
         try:
-            store.set_cache(_last_good_key(base), payload)
+            _save_snapshot(_last_good_key(), snap)
         except Exception:
             pass
     return result
@@ -346,9 +411,21 @@ def query_books(
     # pipeline with a different book pool. Nothing else changes.
     digest = digest or build_digest(cfg, force)
 
+    # The list is mirror-independent; only the OUTBOUND link follows the
+    # currently selected address, resolved per book from its refs.
+    try:
+        current_base = normalize_url(
+            cfg.get("selected") or digest.get("base") or ""
+        )
+    except ValueError:
+        current_base = digest.get("base", "")
+
     # Cached digests may predate the translation work. Normalize every time so
     # old cache entries immediately show Chinese labels without a refetch.
     all_books = digest["books"]
+    # Attach stable uids / fresh refs to every book (idempotent, in place).
+    # Unit-test fixtures without a uid get one derived from global_id.
+    library.normalize_books(all_books, current_base)
     category_tree = []
     child_meta: dict[int, dict] = {}
     parent_ids: set[int] = set()
@@ -387,7 +464,7 @@ def query_books(
         book["language"] = i18n.translate_language(book.get("language", ""))
         book["category_zh"] = i18n.translate(book.get("category", "")) or book.get("category_zh", "")
         book["cover_large"] = large_cover(book.get("cover", ""))
-        ids = [i for i in subcat_map.get(book["book_key"], []) if i in child_meta]
+        ids = [i for i in subcat_map.get(library.key_of(book), []) if i in child_meta]
         book["subcategory_ids"] = ids
         if ids:
             meta = child_meta[ids[-1]]  # most specific breadcrumb id
@@ -448,7 +525,7 @@ def query_books(
             or needle in " ".join(b["authors"]).lower()
         ]
     if hide_clicked:
-        books = [b for b in books if b["book_key"] not in clicked]
+        books = [b for b in books if library.key_of(b) not in clicked]
 
     # Sorting rules (answer to "what is the cross-category order"):
     # - added: site-wide global book id (monotonic, larger = more recently added).
@@ -464,7 +541,10 @@ def query_books(
 
     books = books[: int(cfg.get("max_books", 100))]
     for book in books:
-        book["clicked"] = book["book_key"] in clicked
+        book["clicked"] = library.key_of(book) in clicked
+        # Per-domain link: never splice an old hash onto the new host (measured
+        # 302 -> homepage). Fall back to the most recently seen native link.
+        book["url"], book["link_fallback"] = library.resolve_url(book, current_base)
 
     page_size = max(1, int(cfg.get("page_size", 20)))
     pages = max(1, (len(books) + page_size - 1) // page_size)
@@ -472,7 +552,7 @@ def query_books(
     start = (page - 1) * page_size
 
     return {
-        "base": digest["base"],
+        "base": current_base,
         "sort": sort,
         "total": len(books),
         "page": page,
@@ -480,6 +560,12 @@ def query_books(
         "items": books[start : start + page_size],
         "categories": digest["categories"],
         "category_tree": category_tree,
+        # v1.3 stats: count ONLY the book list the user is currently looking
+        # at. No cumulative library totals, no "未跳转", no double-counted 中文
+        # figure in the 中文 view (the frontend decides what to print).
+        "category_covered": len({b["category_id"] for b in books}),
+        "zh_total": sum(1 for b in books if zh_channel.is_zh(b)),
+        "link_fallback_total": sum(1 for b in books if b.get("link_fallback")),
         "clicked_total": sum(1 for b in books if b["clicked"]),
         "ingested_new_total": sum(1 for b in books if b.get("is_new")),
         "ingested_badge_hours": ingested.badge_hours(cfg),

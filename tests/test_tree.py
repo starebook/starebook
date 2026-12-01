@@ -26,7 +26,7 @@ def test_parent_category_selects_children(monkeypatch, tmp_path, ):
         "category_tree": [{"id": 1, "name": "Arts", "children": [{"id": 40, "name": "Architecture"}]}],
         # v1.1 aggregates parent pages, so a book carries the parent id and
         # the backfilled breadcrumb id for its precise subcategory.
-        "books": [{"book_key": "x", "title": "X", "authors": [], "format": "PDF",
+        "books": [{"book_key": "x", "book_uid": "x", "title": "X", "authors": [], "format": "PDF",
                    "language": "英语", "year": 2020, "size": "1 MB", "category": "Arts",
                    "category_id": 1, "global_id": 1, "path": "/book/x/a.html",
                    "url": "https://a.test/book/x/a.html"}],

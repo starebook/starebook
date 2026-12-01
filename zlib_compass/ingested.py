@@ -2,9 +2,11 @@
 
 This is deliberately NOT a source-site update time. A book is registered the
 first time it appears in the local aggregated pool; the timestamp is written
-once and never updated. Switching mirrors clears digest caches but leaves this
-table untouched, because ``book_key`` is the hash inside ``/book/<hash>/`` and
-is identical across domains.
+once and never updated. Since v1.3 the key is the stable ``book_uid`` (e.g.
+``zlib:129527424``), NOT the per-domain URL hash: measured on 2026-12-01, the
+same book has different hashes on different mirrors, so keying by that hash
+made switching mirrors look like a brand-new pool. ``library.key_of()`` keeps
+a fallback for legacy rows and test fixtures.
 
 There is no "入库时间" column and no ingest-time sort on purpose: one fetch
 registers ~500 books within the same instant, so ingest timestamps are all
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 import time
 
-from . import store
+from . import library, store
 
 BASELINE_META_KEY = "ingest_baseline_v1"
 DEFAULT_BADGE_HOURS = 24.0
@@ -40,7 +42,7 @@ def annotate(books: list[dict], cfg: dict, now: float | None = None) -> dict:
     keys already present, so calling this on every request is cheap and safe.
     """
     now = time.time() if now is None else now
-    keys = [b["book_key"] for b in books if b.get("book_key")]
+    keys = [k for k in (library.key_of(b) for b in books) if k]
     if not books:
         return {"new_total": 0}
 
@@ -58,7 +60,7 @@ def annotate(books: list[dict], cfg: dict, now: float | None = None) -> dict:
         records = {}
     window = badge_hours(cfg) * 3600
     for book in books:
-        rec = records.get(book["book_key"])
+        rec = records.get(library.key_of(book))
         if not rec:
             book["ingested_at"] = None
             book["ingested_baseline"] = False

@@ -53,6 +53,10 @@ def init_db() -> None:
             );
             """
         )
+        # v1.3 book library. Local import avoids a module cycle (library
+        # imports store for connect()); by now store is fully initialised.
+        from . import library
+        conn.executescript(library.SCHEMA_SQL)
         # Migration: older databases lack the note column.
         columns = {row[1] for row in conn.execute("PRAGMA table_info(probe_cache)")}
         if "note" not in columns:

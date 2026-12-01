@@ -94,8 +94,10 @@ def test_home_fallback_keeps_only_chinese_newest_first():
     assert out["view"] == "zh" and out["zh_partial"] is True
 
 
-def test_cache_key_is_per_domain():
-    assert zh_channel.cache_key("https://a.test") != zh_channel.cache_key("https://b.test")
+def test_cache_key_is_global():
+    # v1.3: the Chinese pool is mirror-independent, so switching addresses
+    # must not invalidate the cache and trigger a fresh paging run.
+    assert zh_channel.cache_key("https://a.test") == zh_channel.cache_key("https://b.test")
     assert zh_channel.cache_key("https://a.test/") == zh_channel.cache_key("https://a.test")
 
 

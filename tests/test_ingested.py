@@ -31,7 +31,7 @@ def seed(key, first_seen_at, baseline=False):
 def books(*keys):
     return [
         {
-            "book_key": k, "title": k, "authors": [], "format": "PDF",
+            "book_key": k, "book_uid": k, "title": k, "authors": [], "format": "PDF",
             "language": "中文", "year": 2024, "size": "1 MB",
             "category": "P1", "category_id": 1, "global_id": 100 + i,
             "cover": "", "url": f"https://a.test/book/{k}/x.html",

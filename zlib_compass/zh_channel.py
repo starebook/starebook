@@ -61,8 +61,16 @@ def is_zh(book: dict) -> bool:
     return i18n.translate_language(book.get("language", "")) in ZH_LANGUAGES
 
 
-def cache_key(base: str) -> str:
-    return f"{CACHE_PREFIX}{normalize_url(base)}"
+def cache_key(base: str = "") -> str:
+    """Global cache key (v1.3).
+
+    The Chinese pool is an objective fact, just like the full list: switching
+    mirrors must not invalidate it and trigger fresh paging. Book links are
+    resolved per-mirror from ``refs`` when rendering, so the cached book
+    objects never need to be rebuilt for a new host. ``base`` is kept in the
+    signature for call-site compatibility.
+    """
+    return f"{CACHE_PREFIX}global"
 
 
 def _int_cfg(cfg: dict, key: str, default: int) -> int:

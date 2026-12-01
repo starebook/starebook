@@ -7,7 +7,7 @@ from zlib_compass import service, store, subcat
 
 def book(key, gid, parent, fmt="PDF", lang="中文"):
     return {
-        "book_key": key, "title": key, "authors": [], "format": fmt,
+        "book_key": key, "book_uid": key, "title": key, "authors": [], "format": fmt,
         "language": lang, "year": 2024, "size": "1 MB",
         "category": f"P{parent}", "category_zh": "", "category_id": parent,
         "cover": "", "global_id": gid, "added_rank": 1,

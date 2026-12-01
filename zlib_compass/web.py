@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from . import addresses, checker, service, store, subcat, zh_channel
+from . import addresses, checker, library, service, store, subcat, zh_channel
 from .config import load_config, normalize_url, save_config
 
 app = FastAPI(title="zlib-compass")
@@ -20,7 +20,10 @@ class UrlPayload(BaseModel):
 
 
 class KeyPayload(BaseModel):
-    book_key: str
+    # v1.3 sends the stable book_uid; the legacy field is kept so older
+    # clients / bookmarks keep working after the upgrade.
+    book_uid: str = ""
+    book_key: str = ""
 
 
 class ProxyPayload(BaseModel):
@@ -40,7 +43,7 @@ class TaskPayload(BaseModel):
 # hold an empty/throttled response that a previous version wrote; replaying it
 # would look like "the site has no books" for another 30 minutes after an
 # upgrade. Purging both caches once is cheaper than explaining that.
-CACHE_SCHEMA = "3"
+CACHE_SCHEMA = "4"
 
 
 @app.on_event("startup")
@@ -51,6 +54,10 @@ def startup() -> None:
             # Read the current list first: the purge below also matches the
             # last-good key, so the snapshot must be taken before it.
             previous = store.latest_cache("digest:")
+            # v1.3: import v1.2 digest caches into the permanent book library
+            # and re-key clicked / ingested / subcat state from the per-domain
+            # URL hash to the stable book_uid BEFORE deleting those caches.
+            library.migrate_legacy()
             store.delete_cache("page:")
             store.delete_cache("digest:")
             service.seed_last_good_from_cache(previous)
@@ -77,7 +84,13 @@ main{max-width:1200px;margin:18px auto;padding:0 20px}
 .meta-line{display:flex;flex-wrap:wrap;gap:2px 14px}
 .meta-panel .hint{margin:4px 0 0}
 .meta-panel .busy-strip{margin-top:7px}
-#fetchedAt:empty,#coverage:empty,#status:empty{display:none}
+#coverage:empty,#status:empty,#linkFallback:empty{display:none}
+/* v1.3: the last successful fetch time sits next to the action button so the
+   user can judge whether to check for new books. It is no longer in the
+   scrolling meta-panel (that caused the same stamp to appear twice). */
+.refresh-group{display:flex;align-items:center;gap:9px;margin-left:auto}
+.refresh-group .hint{margin:0;white-space:nowrap}
+.refresh-group .hint.warn{color:var(--red)}
 .table-panel{padding-top:4px}
 .selected-cats{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:9px;max-height:96px;overflow:auto}
 .selected-cats[hidden]{display:none}
@@ -211,16 +224,19 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <input id="keyword" placeholder="书名 / 作者关键词" size="22">
     <button class="mini" id="searchBtn">搜索</button>
     <button class="ghost mini" id="resetBtn">重置</button>
-    <button class="ghost mini refresh-btn" id="refreshBtn" style="margin-left:auto">重新拉取数据</button>
+    <div class="refresh-group">
+      <span class="hint" id="lastFetched"></span>
+      <button class="ghost mini refresh-btn" id="refreshBtn">检查新书</button>
+    </div>
   </div>
   <div class="selected-cats" id="selectedCats" hidden></div>
   <div class="stats" id="stats">正在加载书单，请稍候…</div>
 </div>
 <div class="meta-panel" id="metaPanel">
   <div class="meta-line">
-    <div class="hint" id="fetchedAt"></div>
     <div class="hint" id="coverage"></div>
   </div>
+  <div class="hint" id="linkFallback"></div>
   <div class="hint" id="status"></div>
   <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
   <div class="busy-strip subcat-strip" id="subcatStrip" hidden></div>
@@ -365,6 +381,7 @@ function renderCoverage(d){
     const m=d.zh||{};
     parts.push(`中文池 ${d.total} 本，来自 ${m.class_count||d.parent_covered||0} 个大类`);
     if(m.paging_requests)parts.push(`翻页 ${m.paging_requests} 次请求`);
+    if(m.generated_at)parts.push(`生成于 ${fmtTime(m.generated_at)}（${relTime(m.generated_at)}）`);
     if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
   }else{
     if(d.parent_total)parts.push(`覆盖 ${d.parent_covered}/${d.parent_total} 个一级大类`);
@@ -394,22 +411,27 @@ function relTime(ts){
   return `${Math.floor(s/86400)} 天前`;
 }
 function renderFetched(d){
-  const el=$('fetchedAt'),ts=d.fetched_at||0;
+  // v1.3: one short stamp next to the "检查新书" button. The user reads it to
+  // decide whether a fresh check is worth the requests. No duplicate in the
+  // scrolling meta-panel.
+  const el=$('lastFetched'),ts=d.fetched_at||0;
   if(!ts){el.textContent='';el.className='hint';return}
-  let txt;
   if(d.stale){
     el.className='hint warn';
-    txt=`本次抓取未成功，正在展示 ${fmtTime(ts)}（${relTime(ts)}）的上一份结果`;
-    if(d.attempted_at)txt+=`，失败于 ${fmtTime(d.attempted_at)}`;
+    el.textContent=`上次成功 ${fmtTime(ts)}（${relTime(ts)}）· 本次未成功`;
   }else{
     el.className='hint';
-    txt=`书单抓取完成于 ${fmtTime(ts)}（${relTime(ts)}）`;
+    el.textContent=`上次抓取 ${fmtTime(ts)}（${relTime(ts)}）`;
   }
-  if(d.view==='zh'){
-    const g=(d.zh||{}).generated_at||0;
-    if(g)txt+=` · 中文池生成于 ${fmtTime(g)}（${relTime(g)}）`;
-  }
-  el.textContent=txt;
+  // v1.3: a book only has a native detail link on mirrors where it was
+  // actually seen. Switching to a mirror that never served it falls back to
+  // the most recent working link (still downloadable). Be explicit instead
+  // of silently showing a different host in the address bar on click.
+  const fb=$('linkFallback'), n=d.link_fallback_total||0;
+  if(n>0){
+    fb.className='hint warn';
+    fb.textContent=`当前地址有 ${n} 本尚未采到原生链接，已使用其它地址的可用链接（仍可下载）；分类补全会在各地址轮番时逐步补齐。`;
+  }else{fb.textContent='';fb.className='hint'}
 }
 let lastZhHtml=null;
 function renderZhStrip(s){
@@ -648,7 +670,7 @@ $('resetBtn').onclick=()=>{
 async function startRefresh(){
   if(state.refreshing)return;
   state.refreshing=true;
-  const b=$('refreshBtn');b.disabled=true;b.textContent='拉取中…';
+  const b=$('refreshBtn');b.disabled=true;b.textContent='检查中…';
   try{await api('/api/refresh?force=1',{method:'POST'})}catch(e){}
   await pollRefresh();
 }
@@ -660,13 +682,13 @@ async function pollRefresh(){
     if(s.state==='running'){
       const secs=Math.max(1,Math.round(Date.now()/1000-(s.started_at||Date.now()/1000)));
       $('loadingStrip').hidden=false;
-      $('loadingStrip').textContent=`正在重新拉取数据（已用 ${secs} 秒），期间列表保持可用，完成后自动刷新…`;
+      $('loadingStrip').textContent=`正在检查新书（已用 ${secs} 秒），期间列表保持可用，完成后自动刷新…`;
       return true;
     }
     if(state.refreshTimer){clearInterval(state.refreshTimer);state.refreshTimer=null}
     $('loadingStrip').hidden=true;
     state.refreshing=false;
-    const b=$('refreshBtn');b.disabled=false;b.textContent='重新拉取数据';
+    const b=$('refreshBtn');b.disabled=false;b.textContent='检查新书';
     if(s.state==='done'||s.state==='failed'){
       // Re-read: the digest was just rewritten (or the last good one was kept).
       state.zhDone=false;
@@ -675,7 +697,7 @@ async function pollRefresh(){
         // A failed refresh must say so. The /api/view response can still be the
         // valid cached digest, so the failure would otherwise be invisible.
         const msg=(s.errors&&s.errors[0])||'未知原因';
-        $('status').innerHTML+=`<div class="warn">重新拉取失败：${esc(msg)}<br>下方仍是上一次成功抓取的结果，可稍后再试。</div>`;
+        $('status').innerHTML+=`<div class="warn">检查新书失败：${esc(msg)}<br>下方仍是上一次成功抓取的结果，可稍后再试。</div>`;
       }
     }
     return false;
@@ -746,7 +768,9 @@ function renderAddrList(d){
     // Close the dialog first; the visible busy strip on the list tells the
     // user that the new mirror is still being fetched.
     $('switchModal').hidden=true;
-    await load(true,'地址已切换，正在重新拉取数据…');
+    // v1.3: switching mirrors changes ONLY the outbound links. Never force a
+    // re-fetch here (force=1 would rebuild the digest and hit the site).
+    await load(false,'地址已切换，图书链接已更新');
   });
 }
 async function load(force=false,busyText=''){
@@ -755,7 +779,7 @@ async function load(force=false,busyText=''){
   const showBusy=force||!state.view||!!busyText;
   if(showBusy){
     if(state.firstLoad)state.firstLoad=false;else state.busyCount++;
-    setBusy(true,busyText||(force?'正在更新书单（重新抓取数据），请稍候…':'正在加载书单，请稍候…'));
+    setBusy(true,busyText||(force?'正在检查新书，请稍候…':'正在加载书单，请稍候…'));
   }
   try{
     const qs=params();if(force)qs.set('force','1');
@@ -770,11 +794,14 @@ async function load(force=false,busyText=''){
       $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
     }
     if(!$('proxy').value)$('proxy').value=d.proxy||'';
-    const zhMeta=d.zh||{};
-    const statHead=d.view==='zh'
-      ?`中文池 ${d.total} 本（来自 ${zhMeta.class_count||d.parent_covered||0} 类）`
-      :`筛选结果 ${d.total} 本`;
-    $('stats').textContent=`${statHead} · 已跳转 ${d.clicked_total} 本 · 未跳转 ${d.total-d.clicked_total} 本 · 新收录 ${d.ingested_new_total||0} 本`;
+    // v1.3 stats: only the book list currently on screen. Four numbers, no
+    // cumulative library totals, no "未跳转". The 中文 view does NOT repeat
+    // the Chinese count (it IS the Chinese count).
+    const covered=d.category_covered||0;
+    const head=d.view==='zh'
+      ? `中文 ${d.total} 本（覆盖 ${covered} 类）`
+      : `共 ${d.total} 本（覆盖 ${covered} 类） · 中文 ${d.zh_total||0} 本`;
+    $('stats').textContent=`${head} · 新收录 ${d.ingested_new_total||0} 本 · 已跳转 ${d.clicked_total} 本`;
     renderCoverage(d);
     renderFetched(d);
     updateViewHint();
@@ -782,21 +809,24 @@ async function load(force=false,busyText=''){
     if(d.view==='zh'&&(d.zh_task.state==='running'||zhMeta.partial))pollZh();
     // A refresh started in another tab (or before a page reload) must keep
     // showing its progress strip instead of looking like nothing happened.
-    if(d.refresh&&d.refresh.state==='running'){state.refreshing=true;$('refreshBtn').disabled=true;$('refreshBtn').textContent='拉取中…';pollRefresh()}
+    if(d.refresh&&d.refresh.state==='running'){state.refreshing=true;$('refreshBtn').disabled=true;$('refreshBtn').textContent='检查中…';pollRefresh()}
     const sub=d.subcat||{state:'idle'};
     renderSubcatStrip(sub);
     if(sub.state==='running'){state.subcatDone=false;pollSubcat()}
     const rowHtml=d.items.map(b=>`<tr>
-      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a href="${esc(b.url)}" target="_blank" data-key="${esc(b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a href="${esc(b.url)}" target="_blank" data-uid="${esc(b.book_uid||b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
       <td>${b.display_category_zh?`${esc(b.display_category_zh)}<div class="hint">${esc(b.display_category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
     // An empty page with no explanation looks like data loss. Say why it is
     // empty instead of silently rendering zero rows.
     $('books').innerHTML=rowHtml||`<tr class="skeleton"><td colspan="6">${
       (d.errors||[]).length?'本次没有取到书，见上方提示；可点「重试抓取」或稍后再试。':'当前筛选条件下没有书。'}</td></tr>`;
-    document.querySelectorAll('#books a[data-key]').forEach(a=>a.addEventListener('click',async()=>{
-      await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_key:a.dataset.key})});
+    document.querySelectorAll('#books a[data-uid]').forEach(a=>a.addEventListener('click',async()=>{
+      await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_uid:a.dataset.uid})});
       const tag=a.parentElement.querySelector('.status-tag');tag.textContent='已跳转';tag.classList.add('seen');
-      const parts=$('stats').textContent.split(' · ');parts[1]='已跳转 '+(parseInt(parts[1].replace(/\D/g,''))+1)+' 本';parts[2]='未跳转 '+(parseInt(parts[2].replace(/\D/g,''))-1)+' 本';$('stats').textContent=parts.join(' · ');
+      const parts=$('stats').textContent.split(' · ');
+      const i=parts.findIndex(p=>p.startsWith('已跳转 '));
+      if(i>=0)parts[i]='已跳转 '+((parseInt(parts[i].replace(/\D/g,''))||0)+1)+' 本';
+      $('stats').textContent=parts.join(' · ');
     }));
     document.querySelectorAll('#books img.cover').forEach(img=>img.onclick=e=>{
       e.preventDefault();e.stopPropagation();
@@ -1103,15 +1133,16 @@ def remove_address(payload: UrlPayload) -> dict:
 
 @app.post("/api/select")
 def select_address(payload: UrlPayload) -> dict:
+    """Switch the outbound link domain only.
+
+    v1.3: books, categories, first-seen badges, clicked state and the fetch
+    timestamp are objective/local facts. None of them may change here, and no
+    cache is invalidated (the digest and Chinese pool caches are mirror-
+    independent). Each book's URL is resolved from its own per-domain refs at
+    render time instead.
+    """
     cfg = load_config()
-    url = normalize_url(payload.url)
-    if cfg.get("selected") != url:
-        # Force a fresh digest on the new mirror; a stale empty cache is the
-        # classic "status normal but no books" symptom.
-        for key in (f"digest:{url}", f"digest:v2:{url}", f"digest:v3:{url}:", f"digest:v4:{url}:"):
-            store.delete_cache(key)
-        store.delete_cache(zh_channel.cache_key(url))
-    cfg["selected"] = url
+    cfg["selected"] = normalize_url(payload.url)
     save_config(cfg)
     return {"ok": True}
 
@@ -1152,7 +1183,9 @@ def zh_start() -> dict:
 
 @app.post("/api/click")
 def click(payload: KeyPayload) -> dict:
-    store.mark_clicked(payload.book_key)
+    key = payload.book_uid or payload.book_key
+    if key:
+        store.mark_clicked(key)
     return {"ok": True}
 
 

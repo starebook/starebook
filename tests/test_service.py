@@ -13,6 +13,7 @@ def fake_digest():
     def make(key, title, year, rank, gid=0, fmt="PDF", lang="英语", cat="A", cid=1):
         return {
             "book_key": key,
+            "book_uid": key,
             "title": title,
             "authors": [],
             "format": fmt,
