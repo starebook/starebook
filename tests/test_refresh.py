@@ -36,7 +36,7 @@ TREE = [
 @pytest.fixture(autouse=True)
 def clean_refresh_state():
     service._refresh.update(
-        state="idle", started_at=0.0, finished_at=0.0, books=0,
+        state="idle", started_at=0.0, finished_at=0.0, books=0, new_books=0,
         errors=[], stale=False, fetched_at=0.0,
     )
     yield
@@ -148,11 +148,13 @@ def test_first_ever_failure_returns_no_books_but_an_error(monkeypatch):
 
 
 def test_background_refresh_reports_done(monkeypatch):
+    # v1.4: the background refresh delegates to the true incremental check.
     monkeypatch.setattr(
-        service, "build_digest",
-        lambda cfg, force=False: {
-            "books": [book("a1", 10, 1)], "errors": [], "notes": [],
-            "stale": False, "fetched_at": 1700000000.0,
+        service, "check_new",
+        lambda cfg: {
+            "ok": True, "stale": False, "pool_books": 1, "new_books": 1,
+            "errors": [], "notes": [], "fetched_at": 1700000000.0,
+            "per_category": {1: 1},
         },
     )
     service.start_refresh(cfg())
@@ -168,10 +170,11 @@ def test_background_refresh_reports_done(monkeypatch):
 
 def test_background_refresh_reports_failure(monkeypatch):
     monkeypatch.setattr(
-        service, "build_digest",
-        lambda cfg, force=False: {
-            "books": [book("a1", 10, 1)], "errors": ["本次抓取没有拿到任何书，已保留上次结果（01-01 00:00）。"],
-            "stale": True, "fetched_at": 1.0,
+        service, "check_new",
+        lambda cfg: {
+            "ok": False, "stale": True, "pool_books": 1, "new_books": 0,
+            "errors": ["本次抓取没有拿到任何书，已保留上次结果（01-01 00:00）。"],
+            "notes": [], "fetched_at": 1.0, "per_category": {},
         },
     )
     service.start_refresh(cfg())

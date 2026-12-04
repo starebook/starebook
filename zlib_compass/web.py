@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from . import addresses, checker, library, service, store, subcat, zh_channel
+from . import addresses, catchup, checker, library, service, store, subcat, window, zh_channel
 from .config import load_config, normalize_url, save_config
 
 app = FastAPI(title="zlib-compass")
@@ -64,6 +64,22 @@ def startup() -> None:
             store.set_meta("cache_schema", CACHE_SCHEMA)
         except Exception:
             pass
+    # v1.4 one-time init is deliberately SEPARATE from cache_schema: bumping
+    # that value would replay the v1.3 cache purge/migration and could leave
+    # the panel empty right when the user's VPN is off.
+    # v1.4 init is idempotent and independent of cache_schema. The seen store
+    # archives the retired global cursor instead of replaying it, so the
+    # per-batch model can never hide a book on upgrade.
+    # archive_all_as_seen() is a user-approved ONE-TIME cut: everything already
+    # collected becomes "browsed" so only future fetch batches show up. It has
+    # its own marker, so it never touches books added after this boot.
+    try:
+        window.ensure_baseline()
+        window.cleanup_orphans()
+        window.ensure_seen_store()
+        window.archive_all_as_seen()
+    except Exception:
+        pass
 
 
 HTML = r"""<!doctype html>
@@ -84,7 +100,12 @@ main{max-width:1200px;margin:18px auto;padding:0 20px}
 .meta-line{display:flex;flex-wrap:wrap;gap:2px 14px}
 .meta-panel .hint{margin:4px 0 0}
 .meta-panel .busy-strip{margin-top:7px}
-#coverage:empty,#status:empty,#linkFallback:empty{display:none}
+#coverage:empty,#status:empty{display:none}
+/* v1.4 A: sits directly under the current-address row, so the re-check
+   notice reads as part of the address it refers to (visual continuity). */
+.link-notice{margin-top:8px;padding:7px 10px;border-radius:6px;font-size:12px;line-height:1.5;background:#fff7ed;border:1px solid #fed7aa;color:#92400e}
+.link-notice[hidden]{display:none}
+.link-notice b{font-weight:600}
 /* v1.3: the last successful fetch time sits next to the action button so the
    user can judge whether to check for new books. It is no longer in the
    scrolling meta-panel (that caused the same stamp to appear twice). */
@@ -195,6 +216,32 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .skeleton td{color:var(--muted);padding:18px 8px}
 .to-top{position:fixed;right:22px;bottom:22px;z-index:8;box-shadow:0 4px 16px rgba(15,23,42,.18)}
 .to-top[hidden]{display:none}
+/* v1.4: new-books stream, batch grouping, inline preview card, catch-up strip */
+.window-strip{background:#fff7ed;border-color:#fed7aa;color:#b45309;display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:34px;font-size:13px;font-weight:600}
+.window-strip[hidden]{display:none}
+.window-strip::after{display:none}
+.window-strip span{flex:1;min-width:0}
+.window-strip button{background:#fff;color:#b45309;border-color:#fdba74}
+.batch-row td{background:#f8fafc;color:var(--muted);font-size:12px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.batch-head{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;font-weight:400;color:var(--text)}
+.batch-head b{font-weight:600}
+.batch-head em{color:var(--blue);font-style:normal;font-weight:600}
+.batch-head .hint{font-weight:400}
+.batch-ops{display:flex;gap:6px;flex:none}
+.batch-ops button{background:#fff;font-weight:400}
+.detail-row>td{background:#fbfcff;padding:12px 14px;border-bottom:1px solid var(--line)}
+.detail-card{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+.cover-large{width:120px;height:168px;object-fit:cover;border-radius:5px;border:1px solid var(--line);background:#f1f5f9;flex:none;cursor:zoom-in}
+.detail-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 14px;flex:1;min-width:220px}
+.detail-fields .k{color:var(--muted);font-size:11px}
+.detail-fields .v{font-size:13px;word-break:break-word}
+.detail-out{margin-top:10px}
+.detail-out .hint{margin-left:10px}
+/* v1.4 A: per-book provenance of the outbound link, in the preview card. */
+.link-via{margin-top:8px;font-size:12px;color:var(--muted);line-height:1.5}
+.link-via.warn{color:var(--amber)}
+.link-via b{font-weight:600}
+.book-open{cursor:pointer}
 </style></head><body>
 <header><h1>zlib-compass</h1><small>零登录 · 只跳源站 · 不消耗下载额度</small><button class="ghost mini" id="settingsBtn" style="margin-left:auto">网络设置</button></header>
 <main>
@@ -208,11 +255,13 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <button class="mini" id="checkCurrent">检查当前网址</button>
     <button class="ghost mini" id="cancelCheck" hidden>取消</button>
   </div>
+  <div class="link-notice" id="linkNotice" hidden></div>
   <div class="hint" id="lastCheck"></div>
 </div>
 <div class="panel filter-panel">
   <div class="view-tabs" id="viewTabs">
-    <button class="mini view-tab on" data-mode="all">全站最新</button>
+    <button class="mini view-tab on" data-mode="new">新书流 <span class="n" id="newCount"></span></button>
+    <button class="ghost mini view-tab" data-mode="all">全站最新</button>
     <button class="ghost mini view-tab" data-mode="zh">中文 500</button>
     <span class="hint" id="viewHint" style="margin:0"></span>
   </div>
@@ -236,14 +285,15 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="meta-line">
     <div class="hint" id="coverage"></div>
   </div>
-  <div class="hint" id="linkFallback"></div>
   <div class="hint" id="status"></div>
   <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
   <div class="busy-strip subcat-strip" id="subcatStrip" hidden></div>
   <div class="busy-strip zh-strip" id="zhStrip" hidden></div>
 </div>
 <div class="panel table-panel">
-  <div class="hint ingest-hint">「新」角标表示这本书是最近才被本地收录的（本地记录，与源站更新时间无关）。</div>
+  <div class="hint ingest-hint">「新」角标表示这本书是最近才被本地收录的（本地记录，与源站更新时间无关）。以上所有时间均非 Z-Library 上架或更新时间。</div>
+  <div class="busy-strip window-strip" id="catchupStrip" hidden></div>
+  <div class="hint" id="windowBatchInfo" style="margin:0 0 8px"></div>
   <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"><tr class="skeleton"><td colspan="6">正在加载书单…</td></tr></tbody></table>
   <div class="pager"><button class="ghost" id="prev">上一页</button><span id="page"></span><button class="ghost" id="next">下一页</button></div>
 </div>
@@ -303,7 +353,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 <script>
 const $ = id => document.getElementById(id);
 let state = {
-  page:1, view:null, mode:'all',
+  page:1, view:null, mode:'new',
   applied:{sort:'added',fmt:'',language:'',category:'',keyword:''},
   draftFmts:new Set(), draftLangs:new Set(), draftCats:new Set(),
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
@@ -311,11 +361,17 @@ let state = {
   subcatTimer:null, subcatDone:false,
   zhTimer:null, zhDone:false,
   refreshTimer:null, refreshing:false, lastRowsHtml:'',
-  errOpen:false
+  detailOpen:new Set(),
+  catchupTimer:null, catchupHtml:null, catchupAck:false, catchupDetail:false,
+  errOpen:false, switchNotice:''
 };
 async function api(path, opts={}){const r=await fetch(path,opts);return r.json()}
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function params(){const a=state.applied;return new URLSearchParams({sort:a.sort,fmt:a.fmt,language:a.language,category:a.category,keyword:a.keyword,page:state.page,mode:state.mode})}
+function params(){
+  const a=state.applied;
+  const p=new URLSearchParams({sort:a.sort,fmt:a.fmt,language:a.language,category:a.category,keyword:a.keyword,page:state.page,mode:state.mode});
+  return p
+}
 function stateOf(p){if(!p)return{label:'未知',cls:'badge'};if(p.ok)return{label:'正常',cls:'ok'};return{label:(p.note||'失败'),cls:'bad'}}
 function fmtClass(f){const m={EPUB:'EPUB',PDF:'PDF',MOBI:'MOBI',AZW3:'AZW3',DJVU:'DJVU',TXT:'TXT'};return 'fmt fmt-'+(m[f]||'OTHER')}
 function setBusy(on,text){
@@ -377,7 +433,12 @@ function renderSelectedCats(){
 
 function renderCoverage(d){
   const parts=[];
-  if(d.view==='zh'){
+  if(d.view==='new'){
+    const w=d.window||{};
+    parts.push(`未逛 ${d.total} 本 · ${w.batches||0} 个收录批次`);
+    if(w.total_seen)parts.push(`已逛 ${w.total_seen} 本（书未删，可到全站最新 / 中文 500 查看）`);
+    if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类`);
+  }else if(d.view==='zh'){
     const m=d.zh||{};
     parts.push(`中文池 ${d.total} 本，来自 ${m.class_count||d.parent_covered||0} 个大类`);
     if(m.paging_requests)parts.push(`翻页 ${m.paging_requests} 次请求`);
@@ -391,9 +452,16 @@ function renderCoverage(d){
   $('coverage').textContent=parts.join(' · ');
 }
 function updateViewHint(){
-  $('viewHint').textContent = state.mode==='zh'
-    ? '只保留中文 + 繁体字，定向翻页凑满 500 本（存量视图，不是每日新增）'
-    : '39 个大类各取最新，同一地址最多可聚合约 1900 本（零额外请求）';
+  const v=$('viewHint');
+  if(state.mode==='new'){
+    v.textContent='本地收录时间轴 · 按批次分段，翻过的页可标记已逛，剩下的留着下次逛（不删书；已逛不再显示）';
+  }else if(state.mode==='zh'){
+    v.textContent='只保留中文 + 繁体字，定向翻页凑满 500 本（存量视图，不是每日新增）';
+  }else{
+    v.textContent='39 个大类各取最新，同一地址最多可聚合约 1900 本（零额外请求）';
+  }
+  // The new-books stream is ordered by local batch, not the site add id.
+  $('sort').disabled = state.mode==='new';
 }
 // One global "when was this list fetched" stamp. Books in one fetch all share
 // the same moment, so a per-book time would just repeat the same number.
@@ -423,16 +491,172 @@ function renderFetched(d){
     el.className='hint';
     el.textContent=`上次抓取 ${fmtTime(ts)}（${relTime(ts)}）`;
   }
-  // v1.3: a book only has a native detail link on mirrors where it was
-  // actually seen. Switching to a mirror that never served it falls back to
-  // the most recent working link (still downloadable). Be explicit instead
-  // of silently showing a different host in the address bar on click.
-  const fb=$('linkFallback'), n=d.link_fallback_total||0;
-  if(n>0){
-    fb.className='hint warn';
-    fb.textContent=`当前地址有 ${n} 本尚未采到原生链接，已使用其它地址的可用链接（仍可下载）；分类补全会在各地址轮番时逐步补齐。`;
-  }else{fb.textContent='';fb.className='hint'}
+  // v1.4 A: the fallback / address-switch notice is rendered by
+  // renderLinkNotice() right under the current-address row, never into this
+  // scrolling panel. The old wording claimed 分类补全 would fill links in by
+  // rotating mirrors; that stopped being true once 检查新书 became
+  // single-mirror incremental.
 }
+function hostOf(u){
+  if(!u)return '';
+  try{return new URL(u).host||String(u)}catch(e){return String(u)}
+}
+// v1.4 A: one notice, pinned next to the current address. Zero requests.
+// Every mirror uses different book hashes, so switching addresses cannot
+// invent a native link -- only a real 「检查新书」 on the new address can.
+// Both branches tell the user to do it.
+function renderLinkNotice(d){
+  const el=$('linkNotice');
+  const n=d.link_fallback_total||0;
+  const cur=hostOf(d.selected||d.base||'');
+  let msg='';
+  if(state.switchNotice){
+    msg=`切换地址后请重新检查新书，才能采集该地址的原生链接（不同地址的书链接互不相同，切换不自动重拉）。`;
+  }else if(n>0){
+    msg=`当前地址 <b>${esc(cur)}</b> 有 <b>${n}</b> 本尚未采到原生链接，出站暂时使用其它地址的可用链接（仍可下载）；请重新检查新书补采。`;
+  }
+  el.hidden=!msg;
+  el.innerHTML=msg;
+}
+function fmtGap(h){
+  h=Number(h)||0;
+  if(h<1)return `${Math.round(h*60)} 分钟`;
+  if(h<48)return `${h.toFixed(1).replace(/\.0$/,'')} 小时`;
+  return `${Math.floor(h/24)} 天`;
+}
+// v1.4: inline preview card. Every field is already in the local library;
+// expanding never issues a request and never leaves the page.
+// v1.4 A: show, per book, WHICH host the outbound link actually comes from.
+// resolve_url() already reports it as link_fallback (the providing mirror);
+// empty means the current address has its own native ref.
+function linkVia(b){
+  const sel=(state.view&&state.view.selected)||'';
+  const cur=hostOf(sel);
+  const via=hostOf(b.link_fallback||sel);
+  const fb=!!b.link_fallback;
+  return `<div class="link-via${fb?' warn':''}">出站链接来自 <b>${esc(via||'本地记录')}</b> · 当前地址 <b>${esc(cur||'-')}</b>${fb?' · <b>非当前地址原生链接</b>，请重新检查新书补采':''}</div>`;
+}
+function detailRow(b){
+  const uid=b.book_uid||b.book_key||'';
+  const rows=[
+    ['出版社', b.publisher||'-'],
+    ['分类', b.display_category_zh||b.category||'-'],
+    ['出版年', b.year?`${b.year} 年出版`:'-'],
+    ['格式', b.format||'-'],
+    ['大小', b.size||'-'],
+    ['语言', b.language||'-'],
+    ['本地收录', b.first_seen_at?`${fmtTime(b.first_seen_at)}（${relTime(b.first_seen_at)}）`:'-'],
+    ['状态', b.clicked?'已跳转':'未跳转']
+  ];
+  const fields=rows.map(([k,v])=>`<div><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
+  const cover=b.cover_large||b.cover||'';
+  return `<tr class="detail-row" data-detail="${esc(uid)}"><td colspan="6"><div class="detail-card">
+    ${cover?`<img class="cover-large" src="${esc(cover)}" data-full="${esc(cover)}" alt="封面" onerror="this.style.display='none'">`:''}
+    <div style="flex:1;min-width:220px">
+      <div style="font-size:15px;font-weight:600;margin-bottom:2px">${esc(b.title)}</div>
+      <div class="hint" style="margin:0 0 8px">${esc((b.authors||[]).join(', ')||'-')}</div>
+      <div class="detail-fields">${fields}</div>
+      <div class="detail-out"><a class="read-link" href="${esc(b.url)}" target="_blank" rel="noopener" data-uid="${esc(uid)}">去官网看详情 / 试读 ↗</a><span class="hint">书卡素材全部来自本地书库，展开零请求；点上方按钮才出站。</span></div>
+      ${linkVia(b)}
+    </div></div></td></tr>`;
+}
+function toggleDetail(uid){
+  const items=(state.view&&state.view.items)||[];
+  const b=items.find(x=>(x.book_uid||x.book_key)===uid);
+  if(!b)return;
+  const sel='#books tr.detail-row[data-detail="'+uid+'"]';
+  const existing=document.querySelector(sel);
+  if(existing){existing.remove();state.detailOpen.delete(uid);return}
+  const anchor=document.querySelector('#books a[data-uid="'+uid+'"]');
+  if(!anchor)return;
+  const row=anchor.closest('tr');
+  if(!row)return;
+  row.insertAdjacentHTML('afterend',detailRow(b));
+  state.detailOpen.add(uid);
+  const detail=row.nextElementSibling;
+  const img=detail&&detail.querySelector('img.cover-large');
+  if(img)img.onclick=e=>{
+    e.preventDefault();e.stopPropagation();
+    $('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false;
+  };
+}
+// Event delegation: outbound links inside dynamically inserted preview cards
+// work without rebinding on every render.
+$('books').addEventListener('click',async e=>{
+  const link=e.target.closest('a.read-link');
+  if(!link)return;
+  const uid=link.dataset.uid||'';
+  await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_uid:uid})});
+  const anchor=document.querySelector('#books a.book-open[data-uid="'+uid+'"]');
+  if(anchor){const st=anchor.parentElement.querySelector('.status-tag');if(st){st.textContent='已跳转';st.classList.add('seen')}}
+  const b=((state.view&&state.view.items)||[]).find(x=>(x.book_uid||x.book_key)===uid);
+  if(b)b.clicked=true;
+  const parts=$('stats').textContent.split(' · ');
+  const i=parts.findIndex(p=>p.startsWith('已跳转 '));
+  if(i>=0)parts[i]='已跳转 '+((parseInt(parts[i].replace(/\D/g,''))||0)+1)+' 本';
+  $('stats').textContent=parts.join(' · ');
+});
+function catchupStopLabel(r){
+  return ({depth:'达到目标页深',known_uid:'碰到已收录书（水线）',
+    empty_page:'已翻到该类末页',rate_limited:'站点限流',
+    cancelled:'已停止',error:'请求出错'})[r]||r||'—';
+}
+function catchupDetailHtml(t){
+  const pc=t.per_class||{},keys=Object.keys(pc);
+  if(!keys.length)return '<div style="margin-top:6px;font-size:12px;opacity:.85">本轮没有发出额外翻页请求（可能立即遇到限流或已停止）。</div>';
+  return '<div style="margin-top:6px;font-size:12px;line-height:1.7;opacity:.9">'+keys.map(k=>{
+    const p=pc[k]||{};
+    return `<div>类 ${esc(k)}：实际翻到 ${p.pages||0} 页 / 预计 ${p.target_pages||0} 页，新增 ${p.new_books||0} 本，${esc(catchupStopLabel(p.stop_reason))}</div>`;
+  }).join('')+'</div>';
+}
+function renderCatchup(d){
+  const el=$('catchupStrip'),c=d.catchup||{},t=d.catchup_task||{};
+  let html='';
+  if(t.state==='running'){
+    html=`<span>正在补漏：已完成 ${t.done||0}/${t.total||0} 页请求，新增 ${t.new_books||0} 本…</span><button class="ghost mini" data-catchup="cancel">停止</button>`;
+  }else if(t.state==='rate_limited'){
+    html='<span>站点限流，补漏已停止；已抓到的书已全部保存，稍后可重试。</span><button class="ghost mini" data-catchup="recheck">重新估算</button>';
+    if(state.catchupDetail)html+=catchupDetailHtml(t);
+  }else if(t.state==='done'&&!state.catchupAck){
+    html=`<span>补漏完成：新增 ${t.new_books||0} 本，共 ${t.requests||0} 页请求、处理 ${t.classes||0} 个大类；更早的未覆盖部分不冒充完整。</span><button class="ghost mini" data-catchup="detail">${state.catchupDetail?'收起明细':'按类明细'}</button><button class="ghost mini" data-catchup="ack">知道了</button>`;
+    if(state.catchupDetail)html+=catchupDetailHtml(t);
+  }else if(d.view==='new'&&c.needed&&c.extra_requests>0){
+    html=`<span>距上次检查 ${fmtGap(c.gap_hours)}，预计补漏约 ${c.extra_requests} 页请求。${esc(c.message)}</span><button class="ghost mini" data-catchup="start">开始补漏</button>`;
+  }
+  el.hidden=!html;
+  if(html!==state.catchupHtml){el.innerHTML=html;state.catchupHtml=html}
+  if(t.state==='running')pollCatchup();
+}
+async function pollCatchup(){
+  if(state.catchupTimer)return;
+  const tick=async()=>{
+    let s;
+    try{s=await api('/api/catchup/status')}catch(e){return false}
+    if(s.state==='running'){
+      const el=$('catchupStrip');el.hidden=false;
+      const html=`<span>正在补漏：已完成 ${s.done||0}/${s.total||0} 页请求，新增 ${s.new_books||0} 本…</span><button class="ghost mini" data-catchup="cancel">停止</button>`;
+      if(html!==state.catchupHtml){el.innerHTML=html;state.catchupHtml=html}
+      return true;
+    }
+    if(state.catchupTimer){clearInterval(state.catchupTimer);state.catchupTimer=null}
+    state.catchupHtml=null;
+    await load();
+    return false;
+  };
+  if(await tick())state.catchupTimer=setInterval(tick,1200);
+}
+$('catchupStrip').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-catchup]');
+  if(!b)return;
+  b.disabled=true;
+  const a=b.dataset.catchup;
+  if(a==='start'){state.catchupAck=false;state.catchupDetail=false;await api('/api/catchup/start',{method:'POST'});pollCatchup()}
+  else if(a==='cancel'){await api('/api/catchup/cancel',{method:'POST'});pollCatchup()}
+  else if(a==='ack'){state.catchupAck=true;state.catchupHtml=null;await load()}
+  else if(a==='detail'){state.catchupDetail=!state.catchupDetail;state.catchupHtml=null;await load()}
+  else {await load()}
+});
+
 let lastZhHtml=null;
 function renderZhStrip(s){
   const el=$('zhStrip');
@@ -670,6 +894,7 @@ $('resetBtn').onclick=()=>{
 async function startRefresh(){
   if(state.refreshing)return;
   state.refreshing=true;
+  state.switchNotice='';   // the address-side switch notice is now satisfied
   const b=$('refreshBtn');b.disabled=true;b.textContent='检查中…';
   try{await api('/api/refresh?force=1',{method:'POST'})}catch(e){}
   await pollRefresh();
@@ -709,19 +934,53 @@ $('viewTabs').addEventListener('click',e=>{
   const b=e.target.closest('button[data-mode]');
   if(!b||b.dataset.mode===state.mode)return;
   state.mode=b.dataset.mode;
+  state.detailOpen.clear();
   document.querySelectorAll('#viewTabs .view-tab').forEach(x=>{
     const on=x.dataset.mode===state.mode;
     x.classList.toggle('on',on);
     x.classList.toggle('ghost',!on);
   });
-  // The two views use different pools, so a language/category picked in the
-  // other one would silently return zero books. Clear just those two.
-  state.draftLangs.clear();state.draftCats.clear();
-  state.applied.language='';state.applied.category='';
+  // v1.4: the new-books stream reads the WHOLE library, so language/category
+  // filters stay valid there. The two legacy views use narrow pools where a
+  // leftover filter would silently return zero books, so only those clear.
+  if(state.mode!=='new'){
+    state.draftLangs.clear();state.draftCats.clear();
+    state.applied.language='';state.applied.category='';
+  }
   state.page=1;state.zhDone=false;state.subcatDone=false;
   updatePickerLabels();
   if(state.mode==='zh')renderZhStrip({state:'running',total:0,done:0,zh_total:0,requests:0});
-  load(false,state.mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
+  load(false,state.mode==='new'?'正在加载新书流…':state.mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
+});
+// Batch-row operations. Delegated on #books because its innerHTML is rebuilt
+// on every load(). 「翻过的页标记已逛」uses the LAST book on the current page,
+// so it advances each touched batch to exactly that position; 「整批收起」
+// only touches the batch whose header was clicked. Neither ever deletes a book.
+$('books').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-window]');
+  if(!b)return;
+  const a=state.applied;
+  const filtered=!!(a.fmt||a.language||a.category||a.keyword);
+  let url='';
+  if(b.dataset.window==='mark'){
+    const items=(state.view&&state.view.items)||[];
+    const last=items.length?items[items.length-1]:null;
+    const uid=last?(last.book_uid||last.book_key||''):'';
+    if(!uid)return;
+    url='/api/window/mark-seen?uid='+encodeURIComponent(uid)+'&filtered='+(filtered?'1':'0');
+  }else if(b.dataset.window==='dismiss'){
+    url='/api/window/dismiss-batch?ts='+encodeURIComponent(b.dataset.ts||'0');
+  }else return;
+  b.disabled=true;
+  try{
+    const r=await api(url,{method:'POST'});
+    if(r&&r.ok===false&&r.reason==='filtered'){
+      alert('当前有筛选，不能按页标记已逛（会连带标记没看到的书）。请清空筛选，或点「整批收起」。');
+      return;
+    }
+    state.detailOpen.clear();state.page=1;
+    await load(false,'正在更新这一批…');
+  }finally{b.disabled=false}
 });
 $('zhStrip').addEventListener('click',async e=>{
   const b=e.target.closest('button[data-zh]');
@@ -765,12 +1024,18 @@ function renderAddrList(d){
     const btn=b;btn.disabled=true;btn.textContent='切换中…';
     $('currentState').textContent='切换中…';$('currentState').className='badge badge busy';
     await api('/api/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:btn.dataset.go})});
-    // Close the dialog first; the visible busy strip on the list tells the
-    // user that the new mirror is still being fetched.
+    // Close the dialog and bring the address row back into view: the re-check
+    // notice sits right under it, so the new address and the next action read
+    // as one block.
     $('switchModal').hidden=true;
+    window.scrollTo({top:0,behavior:'smooth'});
     // v1.3: switching mirrors changes ONLY the outbound links. Never force a
     // re-fetch here (force=1 would rebuild the digest and hit the site).
-    await load(false,'地址已切换，图书链接已更新');
+    // v1.4 A: be explicit that a re-check is required. The new mirror's
+    // native hashes only become known through a real 「检查新书」; switching
+    // itself cannot change a book's stored URL.
+    state.switchNotice=btn.dataset.go;
+    await load(false,'地址已切换');
   });
 }
 async function load(force=false,busyText=''){
@@ -798,13 +1063,21 @@ async function load(force=false,busyText=''){
     // cumulative library totals, no "未跳转". The 中文 view does NOT repeat
     // the Chinese count (it IS the Chinese count).
     const covered=d.category_covered||0;
-    const head=d.view==='zh'
-      ? `中文 ${d.total} 本（覆盖 ${covered} 类）`
-      : `共 ${d.total} 本（覆盖 ${covered} 类） · 中文 ${d.zh_total||0} 本`;
+    const head=d.view==='new'
+      ? `新书流 ${d.total} 本（${(d.window&&d.window.batches)||0} 批）`
+      : d.view==='zh'
+        ? `中文 ${d.total} 本（覆盖 ${covered} 类）`
+        : `共 ${d.total} 本（覆盖 ${covered} 类） · 中文 ${d.zh_total||0} 本`;
     $('stats').textContent=`${head} · 新收录 ${d.ingested_new_total||0} 本 · 已跳转 ${d.clicked_total} 本`;
+    $('newCount').textContent=d.view==='new'?`(${d.total})`:'';
+    $('windowBatchInfo').textContent=d.view==='new'
+      ? `未逛 ${d.total} 本 · ${(d.window&&d.window.batches)||0} 批 · 点书名或封面展开试读书卡（零请求） · 已逛的书不再显示，要看请到全站最新 / 中文 500`
+      : '';
     renderCoverage(d);
     renderFetched(d);
+    renderLinkNotice(d);
     updateViewHint();
+    renderCatchup(d);
     if(d.zh_task)renderZhStrip(d.zh_task);
     // NOTE: read `partial` from the response, not from an undeclared local.
     // A ReferenceError here used to abort load() before the table was
@@ -819,22 +1092,48 @@ async function load(force=false,busyText=''){
     const sub=d.subcat||{state:'idle'};
     renderSubcatStrip(sub);
     if(sub.state==='running'){state.subcatDone=false;pollSubcat()}
-    const rowHtml=d.items.map(b=>`<tr>
-      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" loading="lazy" title="点击查看大图（600px），再点关闭" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a href="${esc(b.url)}" target="_blank" data-uid="${esc(b.book_uid||b.book_key)}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
-      <td>${b.display_category_zh?`${esc(b.display_category_zh)}<div class="hint">${esc(b.display_category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`).join('');
+    const rowParts=[];
+    let lastBatch=null;
+    const segs=new Map(((d.window&&d.window.segments)||[]).map(s=>[String(s.ts),s]));
+    const av=state.applied;
+    const filtered=!!(av.fmt||av.language||av.category||av.keyword);
+    for(const b of d.items){
+      const ts=b.first_seen_at||0;
+      if(d.view==='new'&&ts&&ts!==lastBatch){
+        const s=segs.get(String(ts))||{total:0,seen:0,remaining:0};
+        const top=lastBatch===null;
+        const label=top?'新一轮':'上一轮没逛完';
+        const markBtn=top
+          ? `<button class="ghost mini" data-window="mark" ${filtered?'disabled title="有筛选时禁用：会连带标记未看到的书；请清空筛选或用整批收起"':''}>翻过的页标记已逛</button>`
+          : '';
+        rowParts.push(`<tr class="batch-row"><td colspan="6"><div class="batch-head">
+          <span><b>${label}</b> · 本地收录于 ${fmtTime(ts)}（${relTime(ts)}） · 共 ${s.total} 本 · 已逛 ${s.seen} 本 · <em>未逛 ${s.remaining} 本</em>${filtered?' <span class="hint">（有筛选，页级标记已禁用）</span>':''}</span>
+          <span class="batch-ops">${markBtn}<button class="ghost mini" data-window="dismiss" data-ts="${ts}">整批收起</button></span>
+        </div></td></tr>`);
+        lastBatch=ts;
+      }
+      const uid=esc(b.book_uid||b.book_key||'');
+      rowParts.push(`<tr>
+      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" data-uid="${uid}" loading="lazy" title="点击展开本地试读书卡" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a class="book-open" href="#" data-uid="${uid}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+      <td>${b.display_category_zh?`${esc(b.display_category_zh)}<div class="hint">${esc(b.display_category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`);
+      if(state.detailOpen.has(b.book_uid||b.book_key||''))rowParts.push(detailRow(b));
+    }
+    const rowHtml=rowParts.join('');
     // An empty page with no explanation looks like data loss. Say why it is
     // empty instead of silently rendering zero rows.
-    $('books').innerHTML=rowHtml||`<tr class="skeleton"><td colspan="6">${
-      (d.errors||[]).length?'本次没有取到书，见上方提示；可点「重试抓取」或稍后再试。':'当前筛选条件下没有书。'}</td></tr>`;
-    document.querySelectorAll('#books a[data-uid]').forEach(a=>a.addEventListener('click',async()=>{
-      await api('/api/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({book_uid:a.dataset.uid})});
-      const tag=a.parentElement.querySelector('.status-tag');tag.textContent='已跳转';tag.classList.add('seen');
-      const parts=$('stats').textContent.split(' · ');
-      const i=parts.findIndex(p=>p.startsWith('已跳转 '));
-      if(i>=0)parts[i]='已跳转 '+((parseInt(parts[i].replace(/\D/g,''))||0)+1)+' 本';
-      $('stats').textContent=parts.join(' · ');
+    const emptyMsg=d.view==='new'
+      ? ((d.errors||[]).length?'本次没有取到书，见上方提示；可点「检查新书」或稍后再试。':`暂无新书，上次抓取 ${d.fetched_at?fmtTime(d.fetched_at):'—'}；点「检查新书」看看有没有新上架。`)
+      : ((d.errors||[]).length?'本次没有取到书，见上方提示；可点「重试抓取」或稍后再试。':'当前筛选条件下没有书。');
+    $('books').innerHTML=rowHtml||`<tr class="skeleton"><td colspan="6">${emptyMsg}</td></tr>`;
+    document.querySelectorAll('#books a.book-open').forEach(a=>a.addEventListener('click',e=>{
+      e.preventDefault();toggleDetail(a.dataset.uid);
     }));
     document.querySelectorAll('#books img.cover').forEach(img=>img.onclick=e=>{
+      e.preventDefault();e.stopPropagation();
+      if(img.dataset.uid)toggleDetail(img.dataset.uid);
+      else {$('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false}
+    });
+    document.querySelectorAll('#books img.cover-large').forEach(img=>img.onclick=e=>{
       e.preventDefault();e.stopPropagation();
       $('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false;
     });
@@ -1008,11 +1307,19 @@ def view(
     keyword: str = "",
     page: int = 1,
     force: bool = False,
-    mode: str = "all",
+    mode: str = "new",
 ) -> dict:
     cfg = load_config()
     zh_mode = mode == "zh"
-    if zh_mode:
+    new_mode = mode == "new"
+    if new_mode:
+        # v1.4 default view. Local-only: reads the `books` table + cached
+        # snapshot, never calls build_digest (which could fire 40 requests).
+        books = service.query_new_books(
+            cfg, sort, fmt, language, category, keyword, False, page,
+        )
+        max_books = int(cfg.get("max_books", 2000))
+    elif zh_mode:
         books = service.query_zh_books(
             cfg, sort, fmt, language, category, keyword, False, page, force
         )
@@ -1028,26 +1335,34 @@ def view(
         if probes
         else ""
     )
-    # Kick off (or join) the incremental subcategory backfill for the pool the
-    # user is actually looking at. build_digest hits the cache written by the
-    # query above, so this adds no requests.
-    home = service.build_digest(cfg)
-    if zh_mode:
-        pool = service.zh_pool(cfg).get("books", [])
-        zh_status = zh_channel.ensure_started(home, cfg)
-    else:
-        pool = home.get("books", [])
+    if new_mode:
+        # No network on first paint: do NOT kick off a subcategory backfill
+        # (it opens detail pages) and do NOT rebuild the digest.
         zh_status = zh_channel.status()
-    subcat_status = subcat.ensure_started(pool, cfg) if pool else subcat.status()
+        subcat_status = subcat.status()
+    else:
+        # Kick off (or join) the incremental subcategory backfill for the pool
+        # the user is actually looking at. build_digest hits the cache written
+        # by the query above, so this adds no requests.
+        home = service.build_digest(cfg)
+        if zh_mode:
+            pool = service.zh_pool(cfg).get("books", [])
+            zh_status = zh_channel.ensure_started(home, cfg)
+        else:
+            pool = home.get("books", [])
+            zh_status = zh_channel.status()
+        subcat_status = subcat.ensure_started(pool, cfg) if pool else subcat.status()
     return {
         **books,
-        "view": "zh" if zh_mode else "all",
+        "view": "new" if new_mode else ("zh" if zh_mode else "all"),
         "subcat": subcat_status,
         # ``zh`` is the POOL metadata (complete / class_count / paging_requests)
         # produced by the query; ``zh_task`` is the background job status. They
         # must stay separate or the task status would overwrite the metadata.
         "zh": books.get("zh", {}),
         "zh_task": zh_status,
+        "catchup": books.get("catchup") or window.plan_catchup(cfg),
+        "catchup_task": catchup.status(),
         "selected": cfg["selected"],
         "pool": [item["url"] for item in cfg.get("pool", [])],
         "probes": probes,
@@ -1209,3 +1524,38 @@ def refresh() -> dict:
 @app.get("/api/refresh/status")
 def refresh_status() -> dict:
     return service.refresh_status()
+
+
+# --- v1.4: window consumption + explicit L2 catch-up ----------------------
+
+@app.post("/api/window/mark-seen")
+def window_mark_seen(uid: str = "", filtered: bool = False) -> dict:
+    """「翻过的页标记已逛」: advance per-batch watermarks, never delete a book."""
+    return window.mark_seen(uid, filtered)
+
+
+@app.post("/api/window/dismiss-batch")
+def window_dismiss_batch(ts: float = 0.0) -> dict:
+    """「整批收起」: mark one whole batch as browsed, never delete a book."""
+    return window.dismiss_batch(ts)
+
+
+@app.get("/api/catchup/plan")
+def catchup_plan() -> dict:
+    return window.plan_catchup(load_config())
+
+
+@app.get("/api/catchup/status")
+def catchup_status() -> dict:
+    return catchup.status()
+
+
+@app.post("/api/catchup/start")
+def catchup_start() -> dict:
+    """Only this endpoint is allowed to send extra catch-up requests."""
+    return catchup.start(load_config())
+
+
+@app.post("/api/catchup/cancel")
+def catchup_cancel() -> dict:
+    return {"ok": catchup.cancel()}

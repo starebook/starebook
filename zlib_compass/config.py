@@ -63,6 +63,11 @@ DEFAULT_CONFIG = {
     # the success rate at ~100%.
     "zh_workers": 1,
     "zh_class_pause": 0.35,
+    # v1.4: L2 catch-up. These are calibration/storage bounds, not per-class
+    # caps: real page depth is allocated from measured per-category rates.
+    "catchup_ref_pages": 5,          # cold-start median-class calibration
+    "catchup_page_capacity": 50,     # source cards per page
+    "catchup_class_pause": 0.35,     # gentle pacing between classes
 }
 
 

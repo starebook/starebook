@@ -6,7 +6,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from . import addresses, i18n, ingested, library, store, subcat, zh_channel
+from . import addresses, i18n, ingested, library, store, subcat, window, zh_channel
 from .config import load_config, normalize_url
 from .fetcher import fetch_page
 from .parser import large_cover, parse_books, parse_category_tree
@@ -534,7 +534,19 @@ def query_books(
     # - published: the year shown on the source card, then newest id first.
     # There is intentionally no ingest-time sort: one fetch stamps the whole
     # pool with the same first_seen_at, so it would collapse into fetch order.
-    if sort == "published":
+    if sort == "window":
+        # v1.4: one fetch stamps a whole BATCH, so first_seen_at alone cannot
+        # order books within a batch. global_id (the site's monotonic add id)
+        # is the continuous, cross-category tie-breaker; year is last.
+        books.sort(
+            key=lambda b: (
+                b.get("first_seen_at") or 0,
+                b.get("global_id") or 0,
+                b.get("year") or 0,
+            ),
+            reverse=True,
+        )
+    elif sort == "published":
         books.sort(key=lambda b: (b.get("year") or 0, b.get("global_id", 0)), reverse=True)
     else:
         books.sort(key=lambda b: b.get("global_id", 0), reverse=True)
@@ -649,6 +661,200 @@ def query_zh_books(
     return result
 
 
+# --- v1.4: sliding discovery window + true incremental check ---------------
+
+def _cached_snapshot_payload() -> dict:
+    """Read the newest digest snapshot from the LOCAL cache only.
+
+    The new-books stream must paint without waiting for the 40-request check
+    (and must work while the user's VPN is off), so this never calls
+    ``fetch_page`` or ``build_digest``.
+    """
+    for prefix in (DIGEST_PREFIX, LAST_GOOD_PREFIX):
+        row = store.latest_cache(prefix)
+        if not row:
+            continue
+        try:
+            data = json.loads(row[1])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def window_digest() -> dict:
+    """Digest-shaped pool for the new-books stream. Zero network requests."""
+    books = window.window_books()
+    snap = _cached_snapshot_payload()
+    return {
+        "base": snap.get("base") or "",
+        "categories": snap.get("categories") or [],
+        "category_tree": snap.get("category_tree") or [],
+        "books": books,
+        "errors": [],
+        "notes": [],
+        "fetched_at": snap.get("fetched_at"),
+        "parent_total": snap.get("parent_total", 0),
+        "parent_covered": len({b.get("category_id") for b in books}),
+        "stale": False,
+    }
+
+
+def query_new_books(
+    cfg: dict | None = None,
+    sort: str = "window",
+    fmt: str = "",
+    language: str = "",
+    category: str = "",
+    keyword: str = "",
+    hide_clicked: bool = False,
+    page: int = 1,
+) -> dict:
+    """新书流: same filtering/paging pipeline, but its pool is the window.
+
+    The window is per-batch seen watermarks, so a fresh batch always lands on
+    top without being swallowed by progress made in an older batch.
+    """
+    cfg = cfg or load_config()
+    digest = window_digest()
+    # The legacy display cap must never truncate the window: 「不丢新书」 means
+    # every unseen batch stays visible, not just the newest 500/2000.
+    result = query_books(
+        {**cfg, "max_books": max(1, len(digest["books"]))},
+        "window", fmt, language, category, keyword, hide_clicked, page, False,
+        digest=digest,
+    )
+    result["view"] = "new"
+    result["window"] = window.window_summary()
+    result["catchup"] = window.plan_catchup(cfg)
+    return result
+
+
+def check_new(cfg: dict) -> dict:
+    """v1.4 true incremental check. Fixed 40 requests, append-only writes.
+
+    Differences from ``build_digest(force=True)``:
+
+    * only NEW uids are appended to ``books`` (``library.upsert`` already has
+      that semantic); the pool is never rebuilt as a primary action;
+    * the Chinese pool cache is NOT invalidated;
+    * a degraded fetch never triggers a whole-pool last-good fallback -- it
+      just reports the failure, and the snapshot's uid list is refreshed only
+      on a healthy fetch;
+    * a successful run appends one aggregate per-category count to
+      ``catchup_check_history`` for the adaptive L2 page-depth plan.
+    """
+    base = normalize_url(cfg["selected"])
+    now = time.time()
+    max_books = int(cfg.get("max_books", 2000))
+    errors: list[str] = []
+    notes: list[str] = []
+
+    def failed(reason: str) -> dict:
+        return {
+            "ok": False, "stale": True, "new_books": 0, "pool_books": 0,
+            "errors": [reason], "fetched_at": now, "per_category": {},
+        }
+
+    try:
+        categories_html = fetch_page(base + "/categories", cfg, True)
+    except Exception as exc:
+        return failed(f"分类页获取失败：{addresses.describe_exception(exc)}")
+    tree = parse_category_tree(categories_html)
+    if not tree:
+        return failed("分类页没有解析出任何分类（可能被限流，或站点结构有变）")
+
+    parent_ids = [g["id"] for g in tree]
+    page_limit = max(1, int(cfg.get("parent_page_limit", 50)))
+    pools: dict[int, list[dict]] = {}
+    empty_classes: list[str] = []
+
+    def fetch_parent(group: dict) -> tuple[int, list[dict]]:
+        category = {
+            "id": group["id"], "name": group["name"],
+            "path": f"/category/{group['id']}",
+        }
+        url = f"{base}/category/{group['id']}?order=date"
+        html = fetch_page(url, cfg, True, cache_html=False)
+        items = parse_books(html, base, category, page_limit)
+        if items:
+            try:
+                store.set_cache(f"page:{url}", html)
+            except Exception:
+                pass
+        return group["id"], items
+
+    workers = max(1, min(6, int(cfg.get("workers", 6))))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(fetch_parent, g): g for g in tree}
+        for future in as_completed(futures):
+            group = futures[future]
+            try:
+                pid, items = future.result()
+                pools[pid] = items
+                if not items:
+                    empty_classes.append(group["name"])
+            except Exception as exc:
+                errors.append(f"{group['name']}：{addresses.describe_exception(exc)}")
+
+    if empty_classes:
+        notes.append(
+            f"{len(empty_classes)} 个分类本次没有返回书卡"
+            f"（{', '.join(empty_classes[:5])}{' 等' if len(empty_classes) > 5 else ''}）"
+        )
+    errors = list(dict.fromkeys(errors))
+    books = select_books(pools, parent_ids, max_books)
+
+    # Append EVERY parsed card (not just the quota-selected slice). The window
+    # reads from `books`, so it must never miss a new uid that the quota would
+    # have pushed out of the display snapshot.
+    existing_before = set(library.all_uids())
+    seen: set[str] = set()
+    unique: list[dict] = []
+    per_category: dict[int, int] = {pid: 0 for pid in parent_ids}
+    for pid, items in pools.items():
+        for book in items:
+            uid = library.book_uid(book)
+            if uid in seen:
+                continue
+            seen.add(uid)
+            unique.append(book)
+            if uid not in existing_before:
+                per_category[pid] = per_category.get(pid, 0) + 1
+    new_books = sum(per_category.values())
+    degraded = not books or not unique
+    if unique:
+        library.upsert(unique, base, now)
+
+    if not degraded:
+        categories = [
+            {"id": g["id"], "name": g["name"], "path": f"/category/{g['id']}"}
+            for g in tree
+        ]
+        snap = _snapshot_payload(
+            base, categories, tree, books, errors, notes,
+            len({b["category_id"] for b in books}), now,
+        )
+        _save_snapshot(_digest_key(max_books), snap)
+        try:
+            _save_snapshot(_last_good_key(), snap)
+        except Exception:
+            pass
+        window.record_check(per_category, finished_at=now, new_total=new_books)
+
+    return {
+        "ok": not degraded,
+        "stale": degraded,
+        "new_books": new_books,
+        "pool_books": len(books),
+        "errors": errors,
+        "notes": notes,
+        "fetched_at": now,
+        "per_category": per_category,
+    }
+
+
 def _category_counts(
     books: list[dict], parent_children: dict[int, set[int]] | None = None
 ) -> dict[str, int]:
@@ -691,6 +897,7 @@ _refresh: dict = {
     "started_at": 0.0,
     "finished_at": 0.0,
     "books": 0,
+    "new_books": 0,        # v1.4: genuinely appended uids this check
     "errors": [],
     "stale": False,
     "fetched_at": 0.0,
@@ -715,35 +922,36 @@ def start_refresh(cfg: dict | None = None) -> dict:
             return {**_refresh, "errors": list(_refresh["errors"])}
         _refresh.update(
             state="running", started_at=time.time(), finished_at=0.0,
-            books=0, errors=[], stale=False, fetched_at=0.0,
+            books=0, new_books=0, errors=[], stale=False, fetched_at=0.0,
         )
     threading.Thread(target=_run_refresh, args=(dict(cfg),), daemon=True).start()
     return _refresh_snapshot()
 
 
 def _run_refresh(cfg: dict) -> None:
-    state, books, errors, stale, fetched_at = "failed", 0, [], False, 0.0
+    """v1.4: delegate to the true incremental ``check_new``.
+
+    The Chinese pool is NOT invalidated here: it is an objective local fact
+    with its own TTL (v1.3 global cache key), and re-paging it on every check
+    would waste requests for no benefit. A failed check leaves it untouched.
+    """
+    state, books, new_books, errors, stale, fetched_at = (
+        "failed", 0, 0, [], False, 0.0,
+    )
     try:
-        result = build_digest(cfg, force=True)
-        books = len(result.get("books", []))
-        errors = list(result.get("errors", []))
+        result = check_new(cfg)
+        books = int(result.get("pool_books") or 0)
+        new_books = int(result.get("new_books") or 0)
+        errors = list(result.get("errors", [])) + list(result.get("notes", []))
         stale = bool(result.get("stale"))
         fetched_at = result.get("fetched_at") or 0.0
-        state = "failed" if (stale or not books) else "done"
-        if state == "done":
-            # The Chinese pool is derived from these pages; a fresh digest must
-            # not keep serving a pool built from the previous fetch for 30
-            # minutes. A failed refresh leaves the pool alone - it is still the
-            # best data we have.
-            try:
-                store.delete_cache(zh_channel.cache_key(cfg["selected"]))
-            except Exception:
-                pass
+        state = "failed" if (stale or not result.get("ok")) else "done"
     except Exception as exc:
         errors = [addresses.describe_exception(exc)]
     finally:
         with _refresh_lock:
             _refresh.update(
                 state=state, finished_at=time.time(), books=books,
-                errors=errors, stale=stale, fetched_at=fetched_at,
+                new_books=new_books, errors=errors, stale=stale,
+                fetched_at=fetched_at,
             )
