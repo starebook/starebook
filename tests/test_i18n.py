@@ -1,4 +1,4 @@
-from zlib_compass import i18n
+from starebook import i18n
 
 
 def test_translate_known_and_unknown():

@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-from zlib_compass import subcat
-from zlib_compass.fetcher import RateLimited
+from starebook import subcat
+from starebook.fetcher import RateLimited
 
 # The fixture stubs _run so ensure_started() does not spawn real workers;
 # tests that exercise the run itself call the original function directly.

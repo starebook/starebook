@@ -6,7 +6,7 @@ import re
 
 from fastapi.testclient import TestClient
 
-from zlib_compass import library, service, store, web, window
+from starebook import library, service, store, web, window
 
 BASE = "https://a.test"
 

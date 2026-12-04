@@ -7,7 +7,7 @@ the URL hash is domain-bound (old hash + new host -> 302 homepage), while
 
 import json
 
-from zlib_compass import library, service, store, subcat, web
+from starebook import library, service, store, subcat, web
 
 BASE_A = "https://a.test"
 BASE_B = "https://b.test"

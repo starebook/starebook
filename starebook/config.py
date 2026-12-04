@@ -5,7 +5,29 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
-APP_DIR = Path(os.environ.get("ZLIB_COMPASS_HOME") or Path.home() / ".config" / "zlib-compass")
+
+def resolve_app_dir() -> Path:
+    """Choose the data directory without ever hiding an existing library.
+
+    Explicit env vars win (STAREBOOK_HOME is new, ZLIB_COMPASS_HOME is the
+    legacy alias). Otherwise a new directory only counts when it actually
+    contains a state.db; an existing legacy database keeps winning so upgrades
+    never silently start from an empty library. Fresh installs use the new path.
+    """
+    for key in ("STAREBOOK_HOME", "ZLIB_COMPASS_HOME"):
+        value = os.environ.get(key)
+        if value:
+            return Path(value)
+    new = Path.home() / ".config" / "starebook"
+    old = Path.home() / ".config" / "zlib-compass"
+    if (new / "state.db").exists():
+        return new
+    if (old / "state.db").exists():
+        return old
+    return new
+
+
+APP_DIR = resolve_app_dir()
 CONFIG_PATH = APP_DIR / "config.json"
 DB_PATH = APP_DIR / "state.db"
 

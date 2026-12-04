@@ -8,7 +8,7 @@ schema including the new `ingested` table.
 
 import pytest
 
-from zlib_compass import store, subcat
+from starebook import store, subcat
 
 
 @pytest.fixture(autouse=True)

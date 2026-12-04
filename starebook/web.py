@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from . import addresses, catchup, checker, library, service, store, subcat, window, zh_channel
 from .config import load_config, normalize_url, save_config
 
-app = FastAPI(title="zlib-compass")
+app = FastAPI(title="StareBook")
 
 
 class UrlPayload(BaseModel):
@@ -85,7 +85,7 @@ def startup() -> None:
 HTML = r"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>zlib-compass</title>
+<title>StareBook</title>
 <style>
 :root{--bg:#f7f8fa;--card:#fff;--line:#e5e7eb;--text:#1f2329;--muted:#6b7280;--blue:#2563eb;--green:#15803d;--red:#dc2626;--amber:#b45309}
 *{box-sizing:border-box}body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
@@ -243,7 +243,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .link-via b{font-weight:600}
 .book-open{cursor:pointer}
 </style></head><body>
-<header><h1>zlib-compass</h1><small>零登录 · 只跳源站 · 不消耗下载额度</small><button class="ghost mini" id="settingsBtn" style="margin-left:auto">网络设置</button></header>
+<header><h1>StareBook</h1><small>零登录 · 只跳源站 · 不消耗下载额度</small><button class="ghost mini" id="settingsBtn" style="margin-left:auto">网络设置</button></header>
 <main>
 <div class="panel">
   <div class="row">

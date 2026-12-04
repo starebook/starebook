@@ -1,6 +1,6 @@
-from zlib_compass.parser import parse_category_tree
-from zlib_compass import service, store
-from zlib_compass.config import load_config
+from starebook.parser import parse_category_tree
+from starebook import service, store
+from starebook.config import load_config
 
 
 def test_parse_category_tree():
@@ -19,7 +19,7 @@ def test_parse_category_tree():
 def test_parent_category_selects_children(monkeypatch, tmp_path, ):
     monkeypatch.setenv("ZLIB_COMPASS_HOME", str(tmp_path))
     import importlib
-    import zlib_compass.config as config
+    import starebook.config as config
     importlib.reload(config)
     digest = {
         "base": "https://a.test", "categories": [],

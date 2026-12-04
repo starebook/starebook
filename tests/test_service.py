@@ -1,6 +1,6 @@
 import pytest
 
-from zlib_compass import service, store
+from starebook import service, store
 
 
 @pytest.fixture(autouse=True)

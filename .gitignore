@@ -10,4 +10,5 @@ secrets/
 *credential*
 config.json
 .tmp-home/
+.probe-home/
 .DS_Store

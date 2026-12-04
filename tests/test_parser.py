@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from zlib_compass.addresses import describe_exception
-from zlib_compass.parser import large_cover, parse_books, parse_categories
+from starebook.addresses import describe_exception
+from starebook.parser import large_cover, parse_books, parse_categories
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 

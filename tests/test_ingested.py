@@ -11,7 +11,7 @@ real ~/.config/zlib-compass/state.db.
 
 import time
 
-from zlib_compass import ingested, service, store
+from starebook import ingested, service, store
 
 
 def seed(key, first_seen_at, baseline=False):

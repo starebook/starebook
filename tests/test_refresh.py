@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from zlib_compass import service, store, zh_channel
+from starebook import service, store, zh_channel
 
 BASE = "https://a.test"
 
@@ -223,7 +223,7 @@ def test_zh_empty_pages_are_counted_not_reported(monkeypatch):
 # --- throttling is reported, not silently rendered as "0 books" -----------
 
 def test_rate_limited_body_is_detected():
-    from zlib_compass import fetcher
+    from starebook import fetcher
 
     body = "Too many requests from your IP 37.9.33.56. Try again later. Err #ipd3"
     assert fetcher.is_rate_limited(body) is True
@@ -241,7 +241,7 @@ def test_unparseable_category_page_is_an_error_not_an_empty_list(monkeypatch):
 # --- throttling is reported, not silently rendered as "0 books" -----------
 
 def test_rate_limited_body_is_detected():
-    from zlib_compass import fetcher
+    from starebook import fetcher
 
     body = "Too many requests from your IP 37.9.33.56. Try again later. Err #ipd3"
     assert fetcher.is_rate_limited(body) is True

@@ -7,8 +7,8 @@ always monkeypatched, so no real request is ever made.
 import re
 import threading
 
-from zlib_compass import catchup, library, window
-from zlib_compass.fetcher import RateLimited
+from starebook import catchup, library, window
+from starebook.fetcher import RateLimited
 
 BASE = "https://a.test"
 

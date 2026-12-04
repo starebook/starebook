@@ -1,4 +1,4 @@
-from zlib_compass import challenge
+from starebook import challenge
 
 
 def test_parse_challenge_from_real_page():

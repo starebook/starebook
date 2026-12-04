@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from zlib_compass import library, service, store, window
+from starebook import library, service, store, window
 
 BASE = "https://a.test"
 

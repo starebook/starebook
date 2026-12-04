@@ -9,7 +9,7 @@ from .parser import parse_books, parse_categories
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="zlib-compass")
+    parser = argparse.ArgumentParser(prog="starebook")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve").add_argument("--port", type=int, default=8765)
     sub.add_parser("check")
@@ -27,7 +27,7 @@ def main() -> None:
     if args.command == "serve":
         import uvicorn
 
-        uvicorn.run("zlib_compass.web:app", host="127.0.0.1", port=args.port)
+        uvicorn.run("starebook.web:app", host="127.0.0.1", port=args.port)
     elif args.command == "check":
         for result in addresses.check_all(cfg):
             status = "OK  " if result["ok"] else "FAIL"

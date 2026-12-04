@@ -2,8 +2,8 @@ import re
 
 from fastapi.testclient import TestClient
 
-from zlib_compass import web
-from zlib_compass.config import load_config
+from starebook import web
+from starebook.config import load_config
 
 
 def _script() -> str:

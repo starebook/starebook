@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from zlib_compass import store, zh_channel
+from starebook import store, zh_channel
 
 
 def book(key, language, gid, cid=1, title=None):

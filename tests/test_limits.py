@@ -8,7 +8,7 @@ migration and the fact that the two views no longer contradict each other.
 
 import json
 
-from zlib_compass import config, service
+from starebook import config, service
 
 
 def test_migrate_lifts_the_old_default_cap():

@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from zlib_compass import subcat
+from starebook import subcat
 
 
 def book(key):

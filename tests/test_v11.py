@@ -2,7 +2,7 @@
 
 import pytest
 
-from zlib_compass import service, store, subcat
+from starebook import service, store, subcat
 
 
 def book(key, gid, parent, fmt="PDF", lang="中文"):
