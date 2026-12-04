@@ -255,7 +255,6 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
     39 requests cover all 39 top-level groups (the old page-order slice of 60
     flat categories only ever reached 3 groups).
     """
-    base = normalize_url(cfg["selected"])
     max_books = int(cfg.get("max_books", 500))
 
     # v5: the digest is a global snapshot (uid list), NOT per mirror. The cap
@@ -274,6 +273,16 @@ def build_digest(cfg: dict, force: bool = False) -> dict:
             # look like it "cannot fetch data" after an earlier transient error.
             if result and result.get("books"):
                 return result
+
+    # Public release ships no default address. A cached / last-good pool still
+    # works (books are local), but never build a URL from an empty string.
+    try:
+        base = normalize_url(cfg.get("selected", ""))
+    except ValueError:
+        return _fallback_digest(
+            "", max_books,
+            ["尚未配置站点地址：请点「切换地址」添加你有权访问的站点，再检查新书。"], 0,
+        )
 
     errors: list[str] = []
     try:
@@ -745,7 +754,6 @@ def check_new(cfg: dict) -> dict:
     * a successful run appends one aggregate per-category count to
       ``catchup_check_history`` for the adaptive L2 page-depth plan.
     """
-    base = normalize_url(cfg["selected"])
     now = time.time()
     max_books = int(cfg.get("max_books", 2000))
     errors: list[str] = []
@@ -756,6 +764,13 @@ def check_new(cfg: dict) -> dict:
             "ok": False, "stale": True, "new_books": 0, "pool_books": 0,
             "errors": [reason], "fetched_at": now, "per_category": {},
         }
+
+    # Public-release default ships no address. Never raise (which would 500
+    # the API) when the user simply has not configured one yet.
+    try:
+        base = normalize_url(cfg.get("selected", ""))
+    except ValueError:
+        return failed("尚未配置站点地址：请点「切换地址」添加你有权访问的站点，再检查新书。")
 
     try:
         categories_html = fetch_page(base + "/categories", cfg, True)

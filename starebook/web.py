@@ -248,7 +248,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 <div class="panel">
   <div class="row">
     <span class="hint" style="margin:0">当前地址（点击书名会跳到这个域名）</span>
-    <a class="current-url" id="currentUrl" href="__SELECTED_URL__" target="_blank" rel="noopener">__SELECTED_URL__</a>
+    <a class="current-url" id="currentUrl" href="__SELECTED_HREF__" target="_blank" rel="noopener">__SELECTED_TEXT__</a>
     <span class="badge badge busy" id="currentState">加载中…</span>
     <span class="hint" id="currentLatency" style="margin:0"></span>
     <button class="ghost mini" id="switchBtn">切换地址</button>
@@ -1052,8 +1052,10 @@ async function load(force=false,busyText=''){
     normalizeDraftCats();
     if(!state.currentTask){
       const cur=(d.probes||[]).find(p=>p.url===d.selected),st=stateOf(cur);
-      $('currentUrl').textContent=d.selected;
-      $('currentUrl').href=d.selected;
+      $('currentUrl').textContent=d.selected||'尚未配置地址 · 请点「切换地址」添加';
+      $('currentUrl').href=d.selected||'#';
+      if(!d.selected){$('currentUrl').removeAttribute('target');$('currentUrl').removeAttribute('rel');}
+      else{$('currentUrl').setAttribute('target','_blank');$('currentUrl').setAttribute('rel','noopener');}
       $('currentState').textContent=st.label;
       $('currentState').className='badge '+(st.cls==='badge'?'':st.cls);
       $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
@@ -1295,7 +1297,13 @@ def index() -> HTMLResponse:
     # Show the current mirror immediately, before the first (potentially slow)
     # book-list request resolves.
     selected = html.escape(str(load_config().get("selected", "")), quote=True)
-    return HTMLResponse(HTML.replace("__SELECTED_URL__", selected))
+    # Public release ships no default address: make the empty state actionable
+    # instead of showing a blank link.
+    text = selected or "尚未配置地址 · 请点「切换地址」添加"
+    return HTMLResponse(
+        HTML.replace("__SELECTED_HREF__", selected or "#")
+            .replace("__SELECTED_TEXT__", text)
+    )
 
 
 @app.get("/api/view")

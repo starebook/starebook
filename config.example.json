@@ -1,0 +1,12 @@
+{
+  "selected": "",
+  "pool": [],
+  "sources": [],
+  "auto_switch": false,
+  "allow_pow": false,
+  "proxy": "",
+  "use_env_proxy": false,
+  "timeout": 15,
+  "workers": 6,
+  "cache_minutes": 30
+}

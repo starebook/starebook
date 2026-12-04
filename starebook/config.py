@@ -33,15 +33,23 @@ DB_PATH = APP_DIR / "state.db"
 
 CONFIG_VERSION = 2
 
+# Public-release defaults: ship NO mirror addresses and NO address-discovery
+# sources. The project is an unaffiliated local tool; which site (if any) the
+# user connects to is entirely their decision. See config.example.json and the
+# README's "First run" section. Existing users keep their own config.json --
+# load_config() merges user values over these defaults, so an upgrade never
+# removes a configured address.
 DEFAULT_CONFIG = {
     "config_version": CONFIG_VERSION,
-    "selected": "https://zh.z-lib.gd",
-    "pool": [{"url": "https://zh.z-lib.gd", "note": "初始地址"}],
-    "sources": [
-        "https://raw.githubusercontent.com/z-libraryopp/z-libraryopp.github.io/master/README.md",
-        "https://raw.githubusercontent.com/dongyubin/Awesome-Zlibrary/main/README.md",
-    ],
-    "auto_switch": True,
+    "selected": "",
+    "pool": [],
+    "sources": [],
+    "auto_switch": False,
+    # Anubis proof-of-work auto-solving is opt-in. Off by default: the user
+    # decides whether to answer a site's browser challenge, and the project
+    # does not ship a turnkey challenge bypass. Set true in config.json to
+    # restore the legacy behaviour.
+    "allow_pow": False,
     "proxy": "",
     "use_env_proxy": False,
     "timeout": 15,

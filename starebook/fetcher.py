@@ -21,6 +21,15 @@ HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
+# Public release: auto-solving a site's browser challenge is opt-in. When it
+# is disabled, fail with an actionable message instead of a confusing
+# "PoW failed" (nothing was attempted).
+CHALLENGE_HINT = (
+    "站点要求浏览器验证（JS / PoW 挑战）。本项目默认不自动求解；"
+    "如需启用，请在 config.json 里设置 allow_pow = true（并自行确认你有权访问该站点），"
+    "或在浏览器手动通过后再试。"
+)
+
 # The mirror answers HTTP 200 with a short plain-text body when it throttles:
 # "Too many requests from your IP ... Err #ipd3". Without this check the body
 # parses to zero books and the panel looks like "the site has no books".
@@ -79,14 +88,14 @@ def fetch_page(
         base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
         sess = shared_session.get_unlocked_session(base, cfg)
         if sess is None:
-            raise RuntimeError("站点验证（PoW）求解失败，请点「诊断网络」")
+            raise RuntimeError(CHALLENGE_HINT)
         response = sess.get(url)
         if challenge.is_challenge(response.text):
             # Cookie expired mid-run; invalidate and retry once with a fresh solve.
             shared_session.invalidate()
             sess = shared_session.get_unlocked_session(base, cfg)
             if sess is None:
-                raise RuntimeError("浏览器验证页（PoW 求解失败）")
+                raise RuntimeError(CHALLENGE_HINT)
             response = sess.get(url)
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}")

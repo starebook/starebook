@@ -88,7 +88,10 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
             response = cffi_requests.get(
                 target, impersonate="chrome", timeout=timeout, **proxy_options
             )
-            if challenge.is_challenge(response.text):
+            # Auto-solving the browser challenge is opt-in (default off).
+            # Without it we keep the challenge page so the result honestly
+            # reads "浏览器验证页，需本机复查".
+            if challenge.is_challenge(response.text) and cfg.get("allow_pow", False):
                 unlocked = challenge.unlock(
                     target, proxy=chosen_proxy, timeout=int(timeout) + 10
                 )

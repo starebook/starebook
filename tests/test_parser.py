@@ -16,7 +16,7 @@ def test_parse_categories():
 
 def test_parse_books():
     html = (FIXTURES / "category.html").read_text(encoding="utf-8")
-    books = parse_books(html, "https://zh.z-lib.gd", {"id": 2, "name": "Astronomy"})
+    books = parse_books(html, "https://books.example", {"id": 2, "name": "Astronomy"})
     assert len(books) == 3
     first = books[0]
     assert first["book_key"] == "NrYxKOqDP7"
@@ -27,7 +27,7 @@ def test_parse_books():
     assert first["language"] == "英语"
     assert first["format"] == "EPUB"
     assert first["added_rank"] == 1
-    assert first["url"].startswith("https://zh.z-lib.gd/book/")
+    assert first["url"].startswith("https://books.example/book/")
 
 
 def test_parse_books_limit():
@@ -43,7 +43,7 @@ def test_parse_books_from_attributes():
         language="中文" year="2019" extension="pdf" publisher="Foo Press">
         <div slot="title">指端光阴</div><div slot="author">徐方芳</div>
     </z-bookcard></div></div>"""
-    books = parse_books(html, "https://zh.z-lib.gd", {"id": 40, "name": "Architecture"})
+    books = parse_books(html, "https://books.example", {"id": 40, "name": "Architecture"})
     assert len(books) == 1
     b = books[0]
     assert b["title"] == "指端光阴"

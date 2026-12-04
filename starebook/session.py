@@ -13,10 +13,15 @@ _lock = threading.Lock()
 
 
 def get_unlocked_session(base: str, cfg: dict) -> cffi_requests.Session | None:
-    """Return a session with a valid Anubis PoW cookie for this site.
+    """Return a session for this site.
 
     Solving the challenge once grants access to every page on the mirror, so we
     keep a single shared session instead of solving per request.
+
+    Auto-solving a site's browser challenge is opt-in (``allow_pow``, default
+    False). When it is off and the site presents a challenge we simply report
+    that no session is available -- the caller shows an actionable message
+    instead of silently working around the site's access control.
     """
     global _session, _unlocked_base
     with _lock:
@@ -36,6 +41,9 @@ def get_unlocked_session(base: str, cfg: dict) -> cffi_requests.Session | None:
         try:
             response = session.get(base + "/")
             if challenge.is_challenge(response.text):
+                if not cfg.get("allow_pow", False):
+                    _session, _unlocked_base = None, ""
+                    return None
                 params = challenge.parse_challenge(response.text)
                 if not params:
                     _session, _unlocked_base = None, ""
