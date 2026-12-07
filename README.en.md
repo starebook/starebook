@@ -27,7 +27,8 @@ Unlike search-and-download tools, this answers: **"Since I last opened it, which
 Requires Python 3.10+.
 
 ```bash
-git clone <repository-url>
+git clone https://gitee.com/roshason/starebook.git   # primary (Gitee)
+# or the GitHub mirror: git clone https://github.com/starebook/starebook.git
 cd starebook
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt      # use requirements-dev.txt for development
@@ -98,7 +99,14 @@ CI (`.github/workflows/ci.yml`) runs the same test suite and embedded-JS syntax 
 
 > The HTML/JS in `web.py` is a module constant — **restart uvicorn after editing**; a browser refresh will not reload it.
 
-Release notes: [CHANGELOG.md](CHANGELOG.md). The full v1.0–v1.4 development log is kept as a separate project archive and is not distributed with the public repository; it remains traceable in git history.
+Release notes: [CHANGELOG.md](CHANGELOG.md). The full v1.0–v1.4 development log is kept as a separate project archive and is not distributed with the public repository. **The git history still contains the old project name and site addresses used in early tests**; the current public code and config ship no real addresses.
+
+## Contributing
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR: product boundaries, required pre-submit checks, and what must never enter the repository.
+- Report security issues privately per [SECURITY.md](SECURITY.md); do not post details in a public issue.
+- Discussion rules: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- The primary repository is on Gitee (`roshason/starebook`); `starebook/starebook` on GitHub is a one-way mirror. Please file issues and PRs on the primary.
 
 ## License
 

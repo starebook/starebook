@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "先读：产品边界与合规说明"
+    url: "https://gitee.com/roshason/starebook"
+    about: "下载、账号、书库管理、内置地址等问题请先确认是否在项目范围内。"
+  - name: "贡献指南与开发环境"
+    url: "https://gitee.com/roshason/starebook/blob/master/CONTRIBUTING.md"
+    about: "提 PR 前请先看这里，含提交前必须通过的检查命令。"
+  - name: "报告安全漏洞（请勿公开张贴）"
+    url: "https://gitee.com/roshason/starebook/blob/master/SECURITY.md"
+    about: "安全问题请使用私密渠道，不要在公开 issue 里写复现细节。"

@@ -1,0 +1,58 @@
+name: "问题报告"
+description: "功能异常、报错、页面空白等可复现的问题"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先确认：已读 README 的「合规边界」与 FAQ，且问题不是由源站改版 / 限流 / 地址失效引起的。
+        **请勿粘贴真实站点地址、Cookie、凭据或日志原文中的域名**，用 `books.example` 代替。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: "发生了什么"
+      description: "现象与期望行为的差异"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤"
+      description: "从启动服务开始，尽量给出最小步骤"
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "版本与环境"
+      placeholder: "v1.4 / Python 3.13 / macOS 15"
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: "问题是否与真实网络请求相关"
+      options:
+        - "否，纯本地页面 / 数据问题"
+        - "是，涉及检查新书或补漏"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "报错信息（已脱敏）"
+      description: "删掉域名、Cookie、本机绝对路径后再贴"
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "确认"
+      options:
+        - label: "我已删掉所有真实站点地址、Cookie 与本机路径"
+          required: true
+        - label: "我理解本项目不提供下载、不处理账号与额度问题"
+          required: true

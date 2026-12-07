@@ -27,7 +27,8 @@ English version: [README.en.md](README.en.md)
 需要 Python 3.10+。
 
 ```bash
-git clone <本仓库地址>
+git clone https://gitee.com/roshason/starebook.git   # 主仓（Gitee）
+# 或 GitHub 镜像：git clone https://github.com/starebook/starebook.git
 cd starebook
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt      # 开发用 requirements-dev.txt
@@ -116,7 +117,14 @@ CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）跑同一组单测
 
 > `web.py` 里的 HTML/JS 是模块常量，**改完必须重启 uvicorn**，浏览器刷新不会加载新代码。
 
-版本摘要见 [CHANGELOG.md](CHANGELOG.md)。v1.0–v1.4 的完整开发日志作为项目存档另行保留、不随公开仓库分发（其中含旧项目名与历史镜像地址）；git 历史里仍可追溯。
+版本摘要见 [CHANGELOG.md](CHANGELOG.md)。v1.0–v1.4 的完整开发日志作为项目存档另行保留、不随公开仓库分发；**git 历史里仍可追溯旧项目名与早期测试用过的站点地址**（公开版当前代码与配置已不含任何真实地址）。
+
+## 参与贡献
+
+- 提 PR 前先读 [CONTRIBUTING.md](CONTRIBUTING.md)：含产品边界、提交前必须跑的检查、以及「仓库里不能出现的东西」。
+- 安全问题请按 [SECURITY.md](SECURITY.md) 走**私密渠道**，不要在公开 issue 里贴细节。
+- 讨论规范见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+- 主仓在 Gitee（`roshason/starebook`），GitHub 上的 `starebook/starebook` 是单向镜像；issue 与 PR 请提到主仓。
 
 ## 许可证
 

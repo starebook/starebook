@@ -35,3 +35,5 @@
 
 - 项目改名 `StareBook` / `starebook`，中文主品牌「盯书机」；旧数据目录保持兼容，书不丢。
 - 公开版默认不内置任何站点地址、不启用浏览器挑战自动求解；新增 MIT 许可证与精简文档。
+- 补齐社区文档：`CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md`、Issue 与 PR 模板；README 补仓库地址，打包元数据补 `[project.urls]` 与 SPDX 许可证声明。
+- **git 历史不可撤销**：早期提交里曾出现旧项目名与测试用站点地址，当前代码与配置已清理，历史中仍可追溯。
