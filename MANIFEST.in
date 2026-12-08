@@ -1,4 +1,5 @@
 include README.md README.en.md CHANGELOG.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md
+recursive-include docs *.md
 include config.example.json
 include requirements.txt requirements-dev.txt
 recursive-include scripts *.py

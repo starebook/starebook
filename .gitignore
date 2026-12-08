@@ -12,3 +12,6 @@ config.json
 .tmp-home/
 .probe-home/
 .DS_Store
+*.egg-info/
+build/
+dist/

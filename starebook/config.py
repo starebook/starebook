@@ -31,7 +31,7 @@ APP_DIR = resolve_app_dir()
 CONFIG_PATH = APP_DIR / "config.json"
 DB_PATH = APP_DIR / "state.db"
 
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 
 # Public-release defaults: ship NO mirror addresses and NO address-discovery
 # sources. The project is an unaffiliated local tool; which site (if any) the
@@ -132,6 +132,14 @@ def _migrate(cfg: dict, user_cfg: dict) -> tuple[dict, bool]:
             cfg["max_books"] = DEFAULT_CONFIG["max_books"]
         cfg["config_version"] = 2
         changed = True
+    if version < 3:
+        # v1.4.1: flat ``pool`` + string ``sources`` -> address book. Imported
+        # lazily because addrbook imports normalize_url from this module.
+        from . import addrbook
+
+        addrbook.upgrade_config(cfg)
+        cfg["config_version"] = 3
+        changed = True
     return cfg, changed
 
 
@@ -156,7 +164,11 @@ def load_config() -> dict:
             # new zh_* keys) into their file, so later default changes would
             # silently stop applying.
             keep = dict(user_cfg)
-            keep.update({k: cfg[k] for k in ("max_books", "config_version")})
+            keep.update({
+                k: cfg[k]
+                for k in ("max_books", "config_version", "pool", "sources")
+                if k in cfg
+            })
             save_config(keep)
         except OSError:
             pass
@@ -164,7 +176,14 @@ def load_config() -> dict:
 
 
 def save_config(cfg: dict) -> None:
+    """Write the config atomically.
+
+    A half-written config.json used to mean "your addresses are gone": the next
+    boot falls back to the defaults. Writing to a sibling temp file and
+    replacing it keeps the old file intact if the process dies mid-write.
+    """
     APP_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(
-        json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    payload = json.dumps(cfg, ensure_ascii=False, indent=2)
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, CONFIG_PATH)

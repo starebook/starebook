@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "starebook"
-version = "1.4.0"
+version = "1.4.1"
 description = "盯书机 · StareBook — a local-first compass for newly listed books"
 readme = "README.md"
 requires-python = ">=3.10"

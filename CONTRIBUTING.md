@@ -40,7 +40,8 @@ python3 scripts/check_embedded_js.py
 
 ## 仓库里不能出现的东西
 
-- 真实站点地址、镜像域名清单、可用的地址发现源链接
+- 真实站点地址、镜像域名清单
+- 地址发现源链接：**只允许**出现在 [`docs/address-sources.md`](docs/address-sources.md)（由维护者人工核实后更新）；issue、PR、代码、默认配置里仍然不允许
 - Cookie、会话令牌、API key、密码、私钥
 - 你的 `config.json` / `state.db` / `.venv/` / 任何本机绝对路径
 

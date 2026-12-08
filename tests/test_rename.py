@@ -61,7 +61,12 @@ def test_empty_env_values_are_ignored(home, monkeypatch):
 
 
 def test_public_brand_identifiers():
-    assert __version__ == "1.4.0"
+    # Do not pin the exact number here: a version bump must not fail the brand
+    # test. The changelog check is what actually catches a forgotten bump.
+    assert __version__.count(".") == 2
+    assert all(part.isdigit() for part in __version__.split("."))
+    root = Path(__file__).resolve().parents[1]
+    assert f"## v{__version__}" in (root / "CHANGELOG.md").read_text(encoding="utf-8")
     assert config.__name__ == "starebook.config"
     assert web.app.title == "StareBook"
     assert "<title>StareBook</title>" in web.HTML

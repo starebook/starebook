@@ -22,30 +22,48 @@ Everything stays on your machine. The default view (the *new-books stream*) is r
 
 Unlike search-and-download tools, this answers: **"Since I last opened it, which new books haven't I browsed yet?"**
 
-## Quick start
+## Install
 
 Requires Python 3.10+.
 
 ```bash
-git clone https://gitee.com/roshason/starebook.git   # primary (Gitee)
-# or the GitHub mirror: git clone https://github.com/starebook/starebook.git
-cd starebook
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt      # use requirements-dev.txt for development
-.venv/bin/python -m starebook serve --port 8765
+pipx install starebook        # recommended: isolated env, command on your PATH
+# no pipx? python3 -m pip install --user pipx && pipx ensurepath
 ```
 
-Open `http://127.0.0.1:8765`. The server binds to loopback only — do not expose it to the public internet.
+Or install into the current Python:
+
+```bash
+python3 -m pip install --user starebook     # Windows: py -m pip install --user starebook
+```
+
+Start it:
+
+```bash
+starebook serve
+```
+
+The browser opens `http://127.0.0.1:8765` automatically; **if it does not, copy the address printed in the terminal**.
+Use `starebook serve --port 9000` for another port, or `--no-open` to skip the browser.
+
+The server binds to loopback only — do not expose it to the public internet.
 
 ### First-run configuration
 
 **No site address and no address-discovery source ship with the public build.** Which site to use, and whether to use one at all, is entirely your decision and your responsibility to verify.
 
-On first launch the address bar reads "no address configured":
+The first launch shows a two-path card:
 
-1. Click **Switch address** and enter an `https://` site address, or
-2. Place a `config.json` in the data directory (see [`config.example.json`](config.example.json)) with `selected` and `pool` filled in, then
-3. Click **Check for new books** — this is the first action that issues requests.
+1. **I have a site address** — paste one per line and click "Save and check"; connectivity is checked immediately.
+2. **I have an address-list page** — paste the page URL and click "Add and update"; the app extracts site addresses from the page text. Where to find such pages: [`docs/address-sources.md`](docs/address-sources.md) (third-party, manual reference, never fetched automatically).
+
+Alternatively place a `config.json` in the data directory (see [`config.example.json`](config.example.json)) with `selected` and `pool` filled in.
+
+The address pool is the union of manual addresses and everything the list pages returned, de-duplicated:
+
+- deleting a list page keeps the addresses it found, labelled "from a deleted list page";
+- a list-page update reconciles against the newest result, and a failed request deletes nothing;
+- the panel adapts its hint to 0 / 1 / multiple usable addresses, and never calls unchecked addresses "all dead".
 
 Data directory:
 
@@ -86,6 +104,21 @@ Cookies: no login state, no reading of browser cookies, no account fields. The o
 - The public build **ships no site addresses, performs no automatic address discovery, and does not automatically solve browser challenges**. The decision to connect, and how, is entirely the user's.
 - Verify that you are authorised to access the site you configure, comply with applicable law, the site's terms and `robots.txt`, and respect its request budget. The fixed 40-request budget, pacing, caching and explicit catch-up are engineering choices, not authorisation or encouragement to bypass access controls.
 - Provided "as is"; the author accepts no responsibility for misuse. On a rights-holder complaint the maintainer may take the project down or rename it.
+
+## Run from source
+
+For development and debugging only. Day-to-day use should follow **Install** above; no clone needed.
+
+```bash
+git clone https://gitee.com/roshason/starebook.git   # primary (Gitee)
+# or the GitHub mirror: git clone https://github.com/starebook/starebook.git
+cd starebook
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt      # use requirements-dev.txt for development
+.venv/bin/python -m starebook serve --port 8765
+```
+
+> On macOS there is only `python3`, no `python`. Windows uses `.venv\Scripts\python` instead.
 
 ## Development
 

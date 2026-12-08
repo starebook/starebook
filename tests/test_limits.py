@@ -16,7 +16,7 @@ def test_migrate_lifts_the_old_default_cap():
     out, changed = config._migrate(dict(user), dict(user))
     assert changed is True
     assert out["max_books"] == config.DEFAULT_CONFIG["max_books"]
-    assert out["config_version"] == 2
+    assert out["config_version"] == 3
 
 
 def test_migrate_keeps_a_cap_the_user_chose_herself():
@@ -27,7 +27,7 @@ def test_migrate_keeps_a_cap_the_user_chose_herself():
 
 
 def test_migrate_is_idempotent():
-    user = {"max_books": 2000, "config_version": 2}
+    user = {"max_books": 2000, "config_version": 3}
     out, changed = config._migrate(dict(user), dict(user))
     assert changed is False
     assert out["max_books"] == 2000
@@ -46,7 +46,7 @@ def test_load_config_does_not_freeze_current_defaults(tmp_path, monkeypatch):
 
     written = json.loads(path.read_text(encoding="utf-8"))
     assert written["max_books"] == config.DEFAULT_CONFIG["max_books"]
-    assert written["config_version"] == 2
+    assert written["config_version"] == 3
     assert written["selected"] == "https://a.test"      # user data preserved
     assert "zh_max_classes" not in written               # defaults not frozen
 

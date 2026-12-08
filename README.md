@@ -22,32 +22,48 @@ English version: [README.en.md](README.en.md)
 
 与「搜一本书并下载」的工具不同，这里回答的是：**「自从上次打开，又有哪些新书是我没逛过的？」**
 
-## 5 分钟跑起来
+## 安装
 
 需要 Python 3.10+。
 
 ```bash
-git clone https://gitee.com/roshason/starebook.git   # 主仓（Gitee）
-# 或 GitHub 镜像：git clone https://github.com/starebook/starebook.git
-cd starebook
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt      # 开发用 requirements-dev.txt
-.venv/bin/python -m starebook serve --port 8765
+pipx install starebook        # 推荐：独立环境，命令直接进 PATH
+# 没有 pipx 就先装它：python3 -m pip install --user pipx && pipx ensurepath
 ```
 
-打开 `http://127.0.0.1:8765`。服务只监听本机回环地址，不要直接暴露到公网。
+或者直接装进当前 Python（没装 pipx 时用这个）：
 
-> macOS 只有 `python3`、没有 `python` 命令；下面统一写 `.venv/bin/python`，无需激活虚拟环境，任何终端窗口都能跑。
+```bash
+python3 -m pip install --user starebook     # Windows：py -m pip install --user starebook
+```
 
-### 首次配置（重要）
+启动：
+
+```bash
+starebook serve
+```
+
+启动成功后会自动打开 `http://127.0.0.1:8765`；**如果没有自动打开，复制终端里显示的地址**即可。
+换端口用 `starebook serve --port 9000`；不想自动开浏览器，加 `--no-open`。
+
+服务只监听本机回环地址，不要直接暴露到公网。
+
+## 首次配置（重要）
 
 **公开版不内置任何站点地址，也不内置地址发现源。** 用哪个站点、是否使用，完全由你决定并自行确认你有权访问。
 
-首次打开页面，地址栏会显示「尚未配置地址 · 请点「切换地址」添加」：
+首次打开会直接看到引导卡片，两条路任选：
 
-1. 点「切换地址」，手动填入一个 `https://` 开头的站点地址；
-2. 或在数据目录里放一份 `config.json`（格式见 [`config.example.json`](config.example.json)），填好 `selected` 与 `pool`；
-3. 然后点「检查新书」，才会发出第一轮请求。
+1. **我有站点地址**——一行一个粘贴，点「保存并检查」，会立即做一次连通性检查；
+2. **我有地址列表页**——粘贴列表页 URL，点「添加并更新」，盯书机从页面正文里提取站点地址。去哪找列表页见 [`docs/address-sources.md`](docs/address-sources.md)（第三方页面，手动参考，不会自动请求）。
+
+也可以直接在数据目录里放一份 `config.json`（格式见 [`config.example.json`](config.example.json)），填好 `selected` 与 `pool`。
+
+地址池 = 手动地址 ∪ 各列表页发现的地址，去重后都能切换：
+
+- 删除列表页**不会**删掉它发现的地址，地址会保留为「来自已删除列表页」；
+- 列表页更新按页面最新结果对账，**请求失败时一条地址都不删**；
+- 首页按「可用地址数 0 / 1 / 多个」给不同提示；没检测过的地址不会被说成「全部失效」。
 
 `config.json` 的位置：
 
@@ -57,7 +73,7 @@ python3 -m venv .venv
 
 `state.db` 是唯一的书库文件，**不要删**。备份就是复制这个文件。
 
-常用命令：`serve` 启动面板、`check` 测速、`doctor` 网络诊断、`probe` 解析自检、`refresh` 强制刷新缓存。完整列表见 `python -m starebook --help`。
+常用命令：`serve` 启动面板、`check` 测速、`doctor` 网络诊断、`probe` 解析自检、`refresh` 强制刷新缓存。完整列表见 `starebook --help`。
 
 ## 核心机制
 
@@ -104,6 +120,21 @@ python3 -m venv .venv
 **会做成在线服务 / SaaS 吗？** 当前不会。中心化抓取与这个产品的「本地优先」承诺相悖。
 
 **数据在哪、怎么备份？** `state.db` 与 `config.json`，路径见「首次配置」。升级或改名都不会搬动它。
+
+## 从源码运行
+
+只给开发和调试用。日常使用请按上面的「安装」，不需要 clone 仓库。
+
+```bash
+git clone https://gitee.com/roshason/starebook.git   # 主仓（Gitee）
+# 或 GitHub 镜像：git clone https://github.com/starebook/starebook.git
+cd starebook
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt      # 开发用 requirements-dev.txt
+.venv/bin/python -m starebook serve --port 8765
+```
+
+> macOS 只有 `python3`、没有 `python` 命令；这里统一写 `.venv/bin/python`，无需激活虚拟环境，任何终端窗口都能跑。Windows 对应 `.venv\Scripts\python`。
 
 ## 开发
 

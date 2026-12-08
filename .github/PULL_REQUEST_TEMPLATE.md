@@ -19,7 +19,7 @@ python3 scripts/check_embedded_js.py
 
 ## 提交前检查
 
-- [ ] 没有引入真实站点地址、镜像域名清单、Cookie / 令牌 / 密钥
+- [ ] 没有引入真实站点地址、镜像域名清单、Cookie / 令牌 / 密钥（列表页链接只允许出现在 `docs/address-sources.md`）
 - [ ] 没有提交 `config.json` / `state.db` / `.venv/` / 本机绝对路径
 - [ ] 公开版默认配置未被改动：`selected` / `pool` / `sources` 仍为空，`auto_switch` / `allow_pow` 仍为 `false`
 - [ ] 未引入遥测、账户体系、下载能力或后台静默抓取

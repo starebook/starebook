@@ -4,8 +4,7 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from email.utils import parsedate_to_datetime
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 import httpx
 
@@ -14,7 +13,7 @@ try:
 except ImportError:  # optional, but recommended for JS-challenge pages
     cffi_requests = None
 
-from . import store, challenge
+from . import addrbook, store, challenge
 from .config import load_config, normalize_url, save_config
 from .fetcher import HEADERS, request_timeout
 from .netenv import (
@@ -40,6 +39,11 @@ def describe_exception(exc: Exception) -> str:
     if name == "RateLimited":
         # Already a complete Chinese sentence written by the fetcher.
         return str(exc)
+    if name in ("HTTPStatusError", "HTTPError"):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status:
+            return f"页面返回 HTTP {status}，无法读取"
+        return "页面返回异常状态"
     if name in ("TimeoutException", "ReadTimeout", "ConnectTimeout", "Timeout"):
         return "连接超时（网络慢或地址不可达）"
     if name in ("SSLError", "SSLCertVerificationError", "SSLWantReadError",
@@ -130,7 +134,9 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
 
 def check_all(cfg: dict | None = None) -> list[dict]:
     cfg = cfg or load_config()
-    urls = [item["url"] for item in cfg.get("pool", [])]
+    # Check the merged pool, not just the manual entries: an address that only
+    # a list page knows about is just as switchable and must be probed too.
+    urls = addrbook.merged_urls(cfg)
     results = []
     with ThreadPoolExecutor(max_workers=max(1, int(cfg.get("workers", 4)))) as pool:
         futures = {
@@ -151,51 +157,6 @@ def check_all(cfg: dict | None = None) -> list[dict]:
     return results
 
 
-RAW_GITHUB_RE = re.compile(
-    r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$"
-)
-
-
-def _source_updated_at(source: str, client: httpx.Client, fallback: str = "") -> str:
-    """Best-effort last-commit date for a GitHub README source."""
-    match = RAW_GITHUB_RE.match(source)
-    if not match:
-        return ""
-    owner, repo, branch, path = match.groups()
-    # The commits Atom feed is public and not subject to the API rate limit.
-    # raw.githubusercontent may keep an old branch name after a default-branch
-    # rename, so try the other common branch as well.
-    branches = [branch] + [b for b in ("main", "master") if b != branch]
-    for candidate in branches:
-        atom = f"https://github.com/{owner}/{repo}/commits/{candidate}/{path}.atom"
-        try:
-            response = client.get(atom, timeout=12)
-            found = re.search(r"<updated>([^<]+)</updated>", response.text)
-            if response.status_code == 200 and found:
-                return found.group(1)
-        except Exception:
-            pass
-    api = (
-        f"https://api.github.com/repos/{owner}/{repo}/commits"
-        f"?path={quote(path)}&per_page=1"
-    )
-    try:
-        response = client.get(api, headers={"Accept": "application/vnd.github+json"})
-        payload = response.json()
-        if isinstance(payload, list) and payload:
-            return payload[0]["commit"]["committer"]["date"]
-    except Exception:
-        pass
-    # The GitHub commits API is rate-limited; the raw server's Last-Modified
-    # header is a good fallback when the API is unavailable.
-    if fallback:
-        try:
-            return parsedate_to_datetime(fallback).date().isoformat()
-        except (TypeError, ValueError):
-            return fallback[:10]
-    return ""
-
-
 def _domains_in(text: str) -> set[str]:
     found: set[str] = set()
     for raw in CANDIDATE_RE.findall(text):
@@ -213,56 +174,74 @@ def _domains_in(text: str) -> set[str]:
     return found
 
 
-def discover_detail(cfg: dict | None = None) -> dict:
-    """Fetch configured public lists and report source freshness and results."""
+def fetch_list(url: str, cfg: dict | None = None) -> dict:
+    """Fetch ONE address-list page and extract site addresses from its text.
+
+    Returns ``{"ok", "addresses", "error"}`` and never raises: the caller stores
+    the outcome on the list page so the UI can show why an update failed. A page
+    that answers with 200 but contains no recognisable address counts as a
+    failure -- that is a layout change or a block page far more often than a
+    page that genuinely lists nothing.
+    """
     cfg = cfg or load_config()
-    found: set[str] = set()
-    sources: list[dict] = []
     proxy = effective_proxy(cfg)
+    # raw.githubusercontent caches a README for a long time. A changing query
+    # string forces a fresh lookup without touching the stored URL.
     stamp = str(int(time.time()))
-    with httpx.Client(
-        timeout=12,
-        follow_redirects=True,
-        trust_env=False,
-        **({"proxy": proxy} if proxy else {}),
-    ) as client:
-        for source in cfg.get("sources", []):
-            entry: dict = {
-                "url": source, "updated_at": "", "domains": 0,
-                "ok": False, "error": "",
-            }
-            # raw.githubusercontent may cache a README for a long time. A
-            # changing query string forces a fresh lookup without changing the
-            # configured source itself.
-            separator = "&" if "?" in source else "?"
-            last_modified = ""
-            try:
-                response = client.get(f"{source}{separator}_={stamp}")
-                response.raise_for_status()
-                last_modified = response.headers.get("last-modified", "")
-                domains = _domains_in(response.text)
-                found.update(domains)
-                entry.update(ok=True, domains=len(domains))
-            except Exception as exc:
-                entry["error"] = describe_exception(exc)
-            entry["updated_at"] = _source_updated_at(source, client, last_modified)
-            sources.append(entry)
+    separator = "&" if "?" in url else "?"
+    try:
+        with httpx.Client(
+            timeout=12,
+            follow_redirects=True,
+            trust_env=False,
+            **({"proxy": proxy} if proxy else {}),
+        ) as client:
+            response = client.get(f"{url}{separator}_={stamp}")
+            response.raise_for_status()
+            addresses = sorted(_domains_in(response.text))
+    except Exception as exc:
+        return {"ok": False, "addresses": [], "error": describe_exception(exc)}
+    if not addresses:
+        return {"ok": False, "addresses": [],
+                "error": "未识别到站点地址，请确认是文本或 HTML 页面"}
+    return {"ok": True, "addresses": addresses, "error": ""}
 
-    known = {item["url"] for item in cfg.get("pool", [])}
-    added = sorted(found - known)
-    for url in added:
-        cfg.setdefault("pool", []).append({"url": url, "note": "自动发现"})
-    if added:
+
+def discover_detail(cfg: dict | None = None) -> dict:
+    """Update every configured list page and report what changed.
+
+    Kept as the CLI/`/api/discover` entry point. Each page is reconciled on its
+    own, so one broken page can never wipe another page's findings.
+    """
+    cfg = cfg or load_config()
+    results: list[dict] = []
+    added_total: list[str] = []
+    found_total = 0
+    for source in cfg.get("sources", []):
+        sid = source.get("id") or ""
+        fetched = fetch_list(source.get("url", ""), cfg)
+        outcome = addrbook.apply_update(cfg, sid, fetched)
+        found_total += outcome.get("found", 0)
+        added_total.extend(outcome.get("added", []))
+        results.append({
+            "id": sid,
+            "url": source.get("url", ""),
+            "ok": outcome.get("ok", False),
+            "found": outcome.get("found", 0),
+            "added": outcome.get("added", []),
+            "removed": outcome.get("removed", []),
+            "error": outcome.get("error", ""),
+        })
+    if results:
         save_config(cfg)
-
     info = {
         "checked_at": time.time(),
-        "found": len(found),
-        "added": len(added),
-        "sources": sources,
+        "found": found_total,
+        "added": len(added_total),
+        "sources": results,
     }
     store.set_meta("discover_info", json.dumps(info, ensure_ascii=False))
-    return {"added": added, "info": info}
+    return {"added": added_total, "info": info}
 
 
 def discover(cfg: dict | None = None) -> list[str]:

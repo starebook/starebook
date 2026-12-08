@@ -9,7 +9,8 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from . import addresses, catchup, checker, library, service, store, subcat, window, zh_channel
+from . import (addrbook, addresses, catchup, checker, library, service, store,
+               subcat, window, zh_channel)
 from .config import load_config, normalize_url, save_config
 
 app = FastAPI(title="StareBook")
@@ -17,6 +18,22 @@ app = FastAPI(title="StareBook")
 
 class UrlPayload(BaseModel):
     url: str
+
+
+class AddressPayload(BaseModel):
+    """v1.4.1 accepts a single ``url`` and/or a batch in ``urls``.
+
+    Both are kept so the old one-address form (settings dialog, bookmarks) and
+    the new multi-line textarea post to the same endpoint.
+    """
+
+    url: str = ""
+    urls: list[str] = []
+
+
+class SourcePatchPayload(BaseModel):
+    url: str | None = None
+    title: str | None = None
 
 
 class KeyPayload(BaseModel):
@@ -106,6 +123,37 @@ main{max-width:1200px;margin:18px auto;padding:0 20px}
 .link-notice{margin-top:8px;padding:7px 10px;border-radius:6px;font-size:12px;line-height:1.5;background:#fff7ed;border:1px solid #fed7aa;color:#92400e}
 .link-notice[hidden]{display:none}
 .link-notice b{font-weight:600}
+/* v1.4.1: address-availability notice, directly under the address row */
+.addr-tip{margin-top:8px;padding:8px 10px;border-radius:6px;font-size:13px;line-height:1.6;background:#fffbeb;border:1px solid #fde68a;color:#92400e;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.addr-tip[hidden]{display:none}
+.addr-tip.bad{background:#fef2f2;border-color:#fecaca;color:#991b1b}
+.addr-tip b{font-weight:600}
+/* v1.4.1: first-run card, sits exactly where the book list would be */
+.onboard{padding:2px 2px 10px}
+.onboard h2{font-size:16px;margin:4px 0 6px}
+.onboard-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:12px}
+.onboard-card{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fcfdff}
+.onboard-card b{font-size:14px}
+.onboard-card textarea{width:100%;margin:8px 0;font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:6px;resize:vertical}
+.onboard-foot{margin-top:12px;font-size:12px;color:var(--muted)}
+/* v1.4.1: address switch dialog -- pool / manual / list pages */
+.sec{font-size:13px;font-weight:600;color:#374151;margin:16px 0 6px;padding-top:10px;border-top:1px solid #f1f3f5}
+.sec:first-child{border-top:0;padding-top:0;margin-top:4px}
+.sec .hint{font-weight:400}
+.src-row{border:1px solid #f1f3f5;border-radius:8px;padding:9px 11px;margin-bottom:8px;background:#fcfdff}
+.src-head{display:flex;gap:9px;align-items:baseline;flex-wrap:wrap}
+.src-head b{font-size:13px}
+.src-head .url{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--muted);word-break:break-all}
+.src-meta{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-top:5px;font-size:12px;color:var(--muted)}
+.src-ops{display:flex;gap:6px;margin-left:auto;flex-wrap:wrap}
+.src-err{margin-top:5px;font-size:12px;color:var(--red)}
+.origin{display:inline-block;font-size:10px;padding:0 5px;border-radius:3px;background:#eef2ff;color:#3730a3;white-space:nowrap}
+.origin.manual{background:#ecfdf5;color:#047857}
+.origin.deleted{background:#f1f5f9;color:#64748b}
+.addr-form{display:flex;gap:8px;align-items:flex-start;margin:6px 0}
+.addr-form textarea{flex:1;min-width:0;padding:6px 9px;border:1px solid var(--line);border-radius:6px;resize:vertical;font:inherit}
+.addr-msg{font-size:12px;margin:2px 0 8px;color:var(--muted)}
+.addr-msg.bad{color:var(--red)}
 /* v1.3: the last successful fetch time sits next to the action button so the
    user can judge whether to check for new books. It is no longer in the
    scrolling meta-panel (that caused the same stamp to appear twice). */
@@ -173,7 +221,10 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
 .modal-head b{font-size:16px}
 .fixed-head{flex:none;padding:14px 18px;border-bottom:1px solid var(--line);background:#fff;border-radius:12px 12px 0 0;margin:0;position:sticky;top:0;z-index:2}
 .switch-box{display:flex;flex-direction:column;padding:0;overflow:hidden}
-.switch-body{overflow:auto;padding:4px 18px 14px;flex:1}
+/* min-height:0 + an explicit cap: without the cap the flex child grows to its
+   content height, the parent's overflow:hidden clips the tail, and the list
+   page section becomes unreachable no matter how the user scrolls. */
+.switch-body{overflow:auto;padding:4px 18px 14px;flex:1;min-height:0;max-height:calc(84vh - 104px)}
 .switch-status{flex:none;padding:7px 18px;color:var(--muted);font-size:12px;border-bottom:1px solid #f1f3f5}
 pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:55vh;overflow:auto}
 .addr{display:flex;flex-wrap:wrap;gap:9px;align-items:center;padding:8px 0;border-bottom:1px solid #f1f3f5}
@@ -256,9 +307,10 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <button class="ghost mini" id="cancelCheck" hidden>取消</button>
   </div>
   <div class="link-notice" id="linkNotice" hidden></div>
+  <div class="addr-tip" id="addrTip" hidden></div>
   <div class="hint" id="lastCheck"></div>
 </div>
-<div class="panel filter-panel">
+<div class="panel filter-panel" id="filterPanel">
   <div class="view-tabs" id="viewTabs">
     <button class="mini view-tab on" data-mode="new">新书流 <span class="n" id="newCount"></span></button>
     <button class="ghost mini view-tab" data-mode="all">全站最新</button>
@@ -291,11 +343,35 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="busy-strip zh-strip" id="zhStrip" hidden></div>
 </div>
 <div class="panel table-panel">
+  <div class="onboard" id="onboard" hidden>
+    <h2>先添加一个站点地址</h2>
+    <div class="hint" style="margin:0">盯书机不内置站点地址。你可以粘贴自己已有的地址，或添加一个包含地址的列表页。</div>
+    <div class="onboard-grid">
+      <div class="onboard-card">
+        <b>我有站点地址</b>
+        <div class="hint" style="margin:2px 0 0">一行一个，支持一次添加多个。</div>
+        <textarea id="obUrls" rows="3" placeholder="https://..."></textarea>
+        <button class="mini" id="obSaveAddr">保存并检查</button>
+        <div class="addr-msg" id="obAddrMsg"></div>
+      </div>
+      <div class="onboard-card">
+        <b>我有地址列表页</b>
+        <div class="hint" style="margin:2px 0 0">粘贴列表页地址后，盯书机会从中提取站点地址。</div>
+        <textarea id="obSources" rows="3" placeholder="https://.../README.md"></textarea>
+        <button class="mini" id="obSaveSources">添加并更新</button>
+        <div class="addr-msg" id="obSrcMsg"></div>
+        <div class="hint"><a href="__DOC_URL__" target="_blank" rel="noopener">如何获取地址列表？</a></div>
+      </div>
+    </div>
+    <div class="onboard-foot">本地运行 · 不需要账号 · 无遥测 · 数据只存在你自己的机器上</div>
+  </div>
+  <div id="bookArea">
   <div class="hint ingest-hint">「新」角标表示这本书是最近才被本地收录的（本地记录，与源站更新时间无关）。以上所有时间均非 Z-Library 上架或更新时间。</div>
   <div class="busy-strip window-strip" id="catchupStrip" hidden></div>
   <div class="hint" id="windowBatchInfo" style="margin:0 0 8px"></div>
   <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"><tr class="skeleton"><td colspan="6">正在加载书单…</td></tr></tbody></table>
   <div class="pager"><button class="ghost" id="prev">上一页</button><span id="page"></span><button class="ghost" id="next">下一页</button></div>
+  </div>
 </div>
 </main>
 <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" alt="封面大图"></div>
@@ -303,16 +379,34 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 <div class="modal" id="switchModal" hidden>
   <div class="modal-box switch-box">
     <div class="modal-head fixed-head">
-      <b>切换地址</b>
+      <b>地址管理</b>
       <div class="row">
         <button class="mini" id="checkAll">检查连通性</button>
-        <button class="ghost mini" id="discover">获取最新地址</button>
+        <button class="ghost mini" id="updateAll">更新全部列表页</button>
         <button class="ghost mini" id="switchClose">关闭</button>
       </div>
     </div>
     <div class="switch-status" id="allCheckStatus"></div>
-    <div class="hint" id="discoverInfo" style="padding:5px 18px 0"></div>
-    <div id="addressList" class="switch-body"></div>
+    <div id="addressList" class="switch-body">
+      <div class="hint" id="addrSummary" style="margin:0 0 4px"></div>
+      <h3 class="sec">地址池 <span class="hint" id="poolCount"></span></h3>
+      <div id="poolList"></div>
+      <h3 class="sec">手动地址 <span class="hint">删除只会移除「手动」归属；列表页里的同一地址仍然保留</span></h3>
+      <div class="addr-form">
+        <textarea id="manualInput" rows="3" placeholder="一行一个，例如 https://example.com"></textarea>
+        <button class="mini" id="manualAdd">添加</button>
+      </div>
+      <div class="addr-msg" id="manualMsg"></div>
+      <div id="manualList"></div>
+      <h3 class="sec">地址列表页 <span class="hint">第三方维护的页面，盯书机只读取其中的地址</span></h3>
+      <div class="addr-form">
+        <textarea id="sourceInput" rows="3" placeholder="一行一个，例如 https://.../README.md"></textarea>
+        <button class="mini" id="sourceAdd">添加并更新</button>
+      </div>
+      <div class="addr-msg" id="sourceMsg"></div>
+      <div id="sourceList"></div>
+      <p class="hint">不知道去哪找列表页？见 <a href="__DOC_URL__" target="_blank" rel="noopener">参考地址列表</a>（手动复制，不会自动请求）。</p>
+    </div>
   </div>
 </div>
 <div class="modal" id="pickerModal" hidden>
@@ -337,15 +431,12 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 <div class="modal" id="settingsModal" hidden>
   <div class="modal-box">
     <div class="modal-head"><b>网络设置</b><button class="ghost mini" id="settingsClose">关闭</button></div>
-    <div class="row"><button class="ghost mini" id="doctor">诊断网络</button><button class="ghost mini" id="remove">删除当前地址</button></div>
+    <div class="row"><button class="ghost mini" id="doctor">诊断网络</button>
+      <span class="hint" style="margin:0">添加、修改、删除地址请用顶部的「切换地址」</span></div>
     <div class="row" style="margin-top:10px">
       <span class="hint" style="margin:0">本地代理（留空 = 自动读取系统代理）</span>
       <input id="proxy" size="28" placeholder="http://127.0.0.1:7897">
       <button class="ghost mini" id="saveProxy">保存代理</button>
-    </div>
-    <div class="row" style="margin-top:10px">
-      <input id="newurl" placeholder="添加地址 https://...">
-      <button class="ghost mini" id="add">添加</button>
     </div>
     <pre class="diag" id="diagBody" hidden></pre>
   </div>
@@ -372,7 +463,7 @@ function params(){
   const p=new URLSearchParams({sort:a.sort,fmt:a.fmt,language:a.language,category:a.category,keyword:a.keyword,page:state.page,mode:state.mode});
   return p
 }
-function stateOf(p){if(!p)return{label:'未知',cls:'badge'};if(p.ok)return{label:'正常',cls:'ok'};return{label:(p.note||'失败'),cls:'bad'}}
+function stateOf(p){if(!p)return{label:'未检测',cls:'badge'};if(p.ok)return{label:'正常',cls:'ok'};return{label:(p.note||'失败'),cls:'bad'}}
 function fmtClass(f){const m={EPUB:'EPUB',PDF:'PDF',MOBI:'MOBI',AZW3:'AZW3',DJVU:'DJVU',TXT:'TXT'};return 'fmt fmt-'+(m[f]||'OTHER')}
 function setBusy(on,text){
   $('loadingStrip').hidden=!on;
@@ -992,51 +1083,190 @@ $('zhStrip').addEventListener('click',async e=>{
   pollZh();
 });
 
-function renderAddrList(d){
-  const info=d.discover_info||{};
-  const when=info.checked_at?new Date(info.checked_at*1000).toLocaleString('zh-CN',{hour12:false}):'';
-  $('discoverInfo').innerHTML=info.checked_at
-    ?`本次获取：发现 ${info.found||0} 个地址，新增 ${info.added||0} 个（${when}）`
-    :'点顶部「获取最新地址」更新地址池';
-  const pm=Object.fromEntries(d.probes.map(p=>[p.url,p]));
+/* ---------- v1.4.1: address book (pool / manual / list pages) ---------- */
+function abOrigin(d,o){
+  if(o==='manual')return {text:'手动',cls:'origin manual'};
+  if(o==='deleted')return {text:'来自已删除列表页',cls:'origin deleted'};
+  const s=((d&&d.sources)||[]).find(x=>x.id===o);
+  return {text:'来自 '+((s&&s.title)||'列表页'),cls:'origin'};
+}
+function fmtWhen(ts){return ts?new Date(ts*1000).toLocaleString('zh-CN',{hour12:false}):'从未更新'}
+function probeState(p){
+  if(!p)return {text:'未检测',cls:'badge'};
+  return p.ok?{text:'正常',cls:'ok'}:{text:(p.note||'失败'),cls:'bad'};
+}
+function setMsg(id,text,bad){
+  const el=$(id);if(!el)return;
+  el.textContent=text||'';
+  el.className='addr-msg'+(bad?' bad':'');
+}
+function abSummary(d){
+  if(d.state==='EMPTY')return '还没有任何地址';
+  const bits=[`共 ${d.total_configured} 个地址`,`可用 ${d.available_count}`];
+  if(d.unknown_count)bits.push(`未检测 ${d.unknown_count}`);
+  if(d.unavailable_count)bits.push(`不可用 ${d.unavailable_count}`);
+  return bits.join(' · ');
+}
+async function switchTo(url,btn){
+  if(btn){btn.disabled=true;btn.textContent='切换中…'}
+  $('currentState').textContent='切换中…';$('currentState').className='badge badge busy';
+  const r=await api('/api/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
+  if(r&&r.ok===false){
+    alert(r.error||'切换失败');
+    if(btn){btn.disabled=false;btn.textContent='切换到该地址'}
+    return;
+  }
+  // Close the dialog and bring the address row back into view: the re-check
+  // notice sits right under it, so the new address and the next action read
+  // as one block.
+  $('switchModal').hidden=true;
+  window.scrollTo({top:0,behavior:'smooth'});
+  // v1.3: switching mirrors changes ONLY the outbound links. Never force a
+  // re-fetch here (force=1 would rebuild the digest and hit the site).
+  state.switchNotice=url;
+  await load(false,'地址已切换');
+}
+function renderAddressBook(d){
+  if(!d)return;
+  const ab=d.address_book||d;
+  $('addrSummary').textContent=abSummary(ab);
+  $('poolCount').textContent=ab.total_configured?`（${ab.total_configured}）`:'';
   const results=(state.allTask&&state.allTask.results)||[];
-  const sorted=[...d.pool].sort((a,b)=>{
-    if(a===d.selected)return -1;if(b===d.selected)return 1;
-    const pa=pm[a],pb=pm[b];
-    if((pa&&pa.ok)!==(pb&&pb.ok))return (pa&&pa.ok)?-1:1;
-    return 0;
-  });
-  $('addressList').innerHTML=sorted.map(u=>{
-    const p=pm[u],st=stateOf(p),isCur=u===d.selected;
-    const pending=!!(state.allTask&&state.allTask.state==='running'&&state.allTaskUrls.includes(u)&&!results.some(r=>r.url===u));
-    const label=pending?'检查中…':st.label;
-    const cls=pending?'badge busy':(st.cls==='badge'?'badge':st.cls);
-    const latency=pending?'':(p&&p.latency_ms!=null?p.latency_ms+'ms':'');
+  const cur=ab.selected||'';
+  // Current first, then usable, then never-checked, then dead -- the old
+  // dialog sorted the same way and users scan from the top.
+  const rank=row=>{
+    if(row.url===cur)return 0;
+    if(!row.probe)return 2;
+    return row.probe.ok?1:3;
+  };
+  const merged=[...(ab.merged||[])].sort((a,b)=>rank(a)-rank(b));
+  $('poolList').innerHTML=merged.length?merged.map(row=>{
+    const p=row.probe,st=probeState(p),isCur=row.url===cur;
+    const pending=!!(state.allTask&&state.allTask.state==='running'&&(state.allTaskUrls||[]).includes(row.url)&&!results.some(r=>r.url===row.url));
+    const origins=(row.origins||[]).map(o=>{const l=abOrigin(ab,o);return `<span class="${l.cls}">${esc(l.text)}</span>`}).join(' ');
     return `<div class="addr ${isCur?'current-row':''}">
       ${isCur?'<span class="tag">当前</span>':''}
-      <span class="url">${esc(u)}</span>
-      <span class="${cls}">${esc(label)}</span>
-      <span class="hint" style="margin:0">${esc(latency)}</span>
-      <button class="ghost mini" data-go="${esc(u)}" ${isCur?'disabled':''}>切换到该地址</button>
+      <span class="url">${esc(row.url)}</span>
+      <span>${origins}</span>
+      <span class="${pending?'badge busy':st.cls}">${esc(pending?'检查中…':st.text)}</span>
+      <span class="hint" style="margin:0">${p&&p.latency_ms!=null?p.latency_ms+'ms':''}</span>
+      <button class="ghost mini" data-go="${esc(row.url)}" ${isCur?'disabled':''}>切换到该地址</button>
     </div>`;
-  }).join('');
-  $('addressList').querySelectorAll('button[data-go]').forEach(b=>b.onclick=async()=>{
-    const btn=b;btn.disabled=true;btn.textContent='切换中…';
-    $('currentState').textContent='切换中…';$('currentState').className='badge badge busy';
-    await api('/api/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:btn.dataset.go})});
-    // Close the dialog and bring the address row back into view: the re-check
-    // notice sits right under it, so the new address and the next action read
-    // as one block.
-    $('switchModal').hidden=true;
-    window.scrollTo({top:0,behavior:'smooth'});
-    // v1.3: switching mirrors changes ONLY the outbound links. Never force a
-    // re-fetch here (force=1 would rebuild the digest and hit the site).
-    // v1.4 A: be explicit that a re-check is required. The new mirror's
-    // native hashes only become known through a real 「检查新书」; switching
-    // itself cannot change a book's stored URL.
-    state.switchNotice=btn.dataset.go;
-    await load(false,'地址已切换');
+  }).join(''):'<div class="hint">地址池为空。先添加一个站点地址，或添加地址列表页。</div>';
+
+  const manual=ab.manual||[];
+  $('manualList').innerHTML=manual.length?manual.map(m=>`<div class="addr">
+      <span class="url">${esc(m.url)}</span>
+      ${m.deleted?'<span class="origin deleted">来自已删除列表页</span>':''}
+      <span class="hint" style="margin:0">${m.probe?(m.probe.ok?'正常':'不可用'):'未检测'}</span>
+      <button class="ghost mini" data-del-manual="${esc(m.url)}">删除</button>
+    </div>`).join(''):'<div class="hint">还没有手动地址。</div>';
+
+  const srcs=ab.sources||[];
+  $('sourceList').innerHTML=srcs.length?srcs.map(s=>{
+    const never=(s.last_ok===null||s.last_ok===undefined);
+    const st=never?{text:'从未更新',cls:'badge'}:(s.last_ok?{text:'更新正常',cls:'ok'}:{text:'更新失败',cls:'bad'});
+    return `<div class="src-row" data-sid="${esc(s.id)}">
+      <div class="src-head"><b>${esc(s.title||'列表页')}</b><span class="url">${esc(s.url)}</span>
+        <span class="src-ops">
+          <button class="ghost mini" data-src-update="${esc(s.id)}">更新</button>
+          <button class="ghost mini" data-src-edit="${esc(s.id)}">修改</button>
+          <button class="ghost mini" data-src-del="${esc(s.id)}">删除</button>
+        </span></div>
+      <div class="src-meta"><span class="${st.cls}">${esc(st.text)}</span><span>发现 ${s.address_count} 个地址</span><span>上次更新 ${esc(fmtWhen(s.last_checked_at))}</span></div>
+      ${s.last_error?`<div class="src-err">${esc(s.last_error)}</div>`:''}
+    </div>`;
+  }).join(''):'<div class="hint">还没有添加地址列表页。添加后可以从公开列表更新地址池。</div>';
+
+  $('poolList').querySelectorAll('button[data-go]').forEach(b=>b.onclick=()=>switchTo(b.dataset.go,b));
+  $('manualList').querySelectorAll('button[data-del-manual]').forEach(b=>b.onclick=async()=>{
+    if(!confirm(`删除手动地址 ${b.dataset.delManual}？\n如果它同时来自某个列表页，仍会保留在地址池中。`))return;
+    b.disabled=true;
+    const r=await api('/api/address/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:b.dataset.delManual})});
+    if(r&&r.ok)setMsg('manualMsg',r.still_in_pool?'已移除手动地址；列表页仍提供该地址':'已删除该地址');
+    else setMsg('manualMsg',(r&&r.error)||'删除失败',true);
+    await reloadAll();
   });
+  $('sourceList').querySelectorAll('button[data-src-update]').forEach(b=>b.onclick=async()=>{
+    b.disabled=true;b.textContent='更新中…';
+    const r=await api('/api/sources/'+encodeURIComponent(b.dataset.srcUpdate)+'/update',{method:'POST'});
+    if(r&&r.ok)setMsg('sourceMsg',`更新完成：发现 ${r.found} 个地址，新增 ${r.added.length} 个，移除 ${r.removed.length} 个`);
+    else setMsg('sourceMsg',`更新失败：${(r&&r.error)||'未知错误'}。已保留上次发现的地址`,true);
+    await reloadAll();
+  });
+  $('sourceList').querySelectorAll('button[data-src-del]').forEach(b=>b.onclick=async()=>{
+    const row=b.closest('.src-row');
+    const name=row?row.querySelector('b').textContent:'该列表页';
+    if(!confirm(`删除列表页「${name}」？\n删除后不再从该页面更新，已发现的地址会保留在地址池中。`))return;
+    b.disabled=true;
+    const r=await api('/api/sources/'+encodeURIComponent(b.dataset.srcDel),{method:'DELETE'});
+    if(r&&r.ok)setMsg('sourceMsg',`已删除，保留 ${r.kept} 个地址`);
+    else setMsg('sourceMsg',(r&&r.error)||'删除失败',true);
+    await reloadAll();
+  });
+  $('sourceList').querySelectorAll('button[data-src-edit]').forEach(b=>b.onclick=()=>{
+    const row=b.closest('.src-row');
+    const s=srcs.find(x=>x.id===b.dataset.srcEdit);
+    if(!s||!row)return;
+    row.innerHTML=`<div style="display:flex;flex-direction:column;gap:7px">
+      <input class="edit-url" value="${esc(s.url)}" placeholder="列表页地址">
+      <input class="edit-title" value="${esc(s.title||'')}" placeholder="显示名称（留空则用域名）">
+      <div class="row"><button class="mini" data-src-save>保存</button><button class="ghost mini" data-src-cancel>取消</button>
+      <span class="hint" style="margin:0">改地址不会动已发现的地址；下次更新成功后才按新页面结果对账</span></div>
+    </div>`;
+    row.querySelector('[data-src-cancel]').onclick=()=>renderAddressBook({address_book:ab});
+    row.querySelector('[data-src-save]').onclick=async()=>{
+      const url=row.querySelector('.edit-url').value.trim();
+      const title=row.querySelector('.edit-title').value.trim();
+      const r=await api('/api/sources/'+encodeURIComponent(b.dataset.srcEdit),
+        {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,title})});
+      if(r&&r.ok)setMsg('sourceMsg','已保存');
+      else setMsg('sourceMsg',(r&&r.error)||'保存失败',true);
+      await reloadAll();
+    };
+  });
+}
+function renderAddrTip(d){
+  const ab=(d&&d.address_book)||{};
+  const el=$('addrTip');
+  const sel=ab.selected||'';
+  const selOk=((ab.merged)||[]).some(m=>m.url===sel&&m.probe&&m.probe.ok);
+  // A check is running: "尚未检查" would contradict the spinner right above.
+  if(state.currentTask&&ab.state==='UNKNOWN'){
+    el.textContent='正在检查连通性…';
+    el.hidden=false;
+    el.className='addr-tip';
+    return;
+  }
+  let html='',bad=false;
+  if(ab.state==='UNKNOWN'){
+    html='尚未检查地址可用性。<button class="ghost mini" data-tip="check">检查连通性</button>';
+  }else if(ab.state==='NONE_AVAILABLE'){
+    bad=true;
+    html='<b>当前没有可用地址。</b>请检查网络、替换地址，或添加地址列表页。<button class="ghost mini" data-tip="check">检查连通性</button><button class="ghost mini" data-tip="manage">管理地址</button>';
+  }else if(ab.state==='SINGLE_AVAILABLE'&&!selOk){
+    const only=(ab.available||[])[0]||'';
+    html=`仅发现 1 个可用地址。${only?`<button class="ghost mini" data-tip="switch" data-url="${esc(only)}">切换到 ${esc(only)}</button>`:''}<button class="ghost mini" data-tip="manage">添加地址列表页</button>`;
+  }else if(ab.state==='MULTI_AVAILABLE'&&!selOk){
+    html=`发现 ${ab.available_count} 个可用地址，当前地址不可用。<button class="ghost mini" data-tip="manage">选择地址</button>`;
+  }
+  el.innerHTML=html;
+  el.hidden=!html;
+  el.className='addr-tip'+(bad?' bad':'');
+}
+function renderOnboard(d){
+  const on=!!(d&&d.address_book&&d.address_book.show_onboarding);
+  $('onboard').hidden=!on;
+  $('bookArea').hidden=on;
+  // Filters over an empty list are just something else to read; the first-run
+  // card is the only thing worth attention.
+  $('filterPanel').hidden=on;
+  $('metaPanel').hidden=on;
+}
+async function reloadAll(){
+  await load(false);
+  if(!$('switchModal').hidden&&state.view)renderAddressBook(state.view);
 }
 async function load(force=false,busyText=''){
   // The HTML ships with a visible loading strip for the very first request;
@@ -1056,9 +1286,12 @@ async function load(force=false,busyText=''){
       $('currentUrl').href=d.selected||'#';
       if(!d.selected){$('currentUrl').removeAttribute('target');$('currentUrl').removeAttribute('rel');}
       else{$('currentUrl').setAttribute('target','_blank');$('currentUrl').setAttribute('rel','noopener');}
-      $('currentState').textContent=st.label;
+      // No address yet: an "未检测" badge next to "not configured" is pure noise
+      // for a first-time user, so the badge only exists once there is a target.
+      $('currentState').hidden=!d.selected;
+      $('currentState').textContent=d.selected?st.label:'';
       $('currentState').className='badge '+(st.cls==='badge'?'':st.cls);
-      $('currentLatency').textContent=(cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
+      $('currentLatency').textContent=(d.selected&&cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
     }
     if(!$('proxy').value)$('proxy').value=d.proxy||'';
     // v1.3 stats: only the book list currently on screen. Four numbers, no
@@ -1078,6 +1311,8 @@ async function load(force=false,busyText=''){
     renderCoverage(d);
     renderFetched(d);
     renderLinkNotice(d);
+    renderAddrTip(d);
+    renderOnboard(d);
     updateViewHint();
     renderCatchup(d);
     if(d.zh_task)renderZhStrip(d.zh_task);
@@ -1180,7 +1415,7 @@ async function load(force=false,busyText=''){
       $('status').innerHTML+='<br><span class="warn">分类信息补全中，按小类筛选的结果可能不完整；完成后自动刷新。</span>';
     }
     renderSelectedCats();
-    if(!$('switchModal').hidden)renderAddrList(d);
+    if(!$('switchModal').hidden)renderAddressBook(d);
     updatePickerLabels();
   }finally{
     if(showBusy){
@@ -1229,32 +1464,126 @@ $('cancelCheck').onclick=async()=>{
   if(!state.currentTask)return;
   await api('/api/check/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({task_id:state.currentTask})});
 };
-$('switchBtn').onclick=()=>{$('switchModal').hidden=false;renderAddrList(state.view)};
+$('switchBtn').onclick=()=>{$('switchModal').hidden=false;renderAddressBook(state.view)};
 $('switchClose').onclick=()=>{$('switchModal').hidden=true};
 $('switchModal').onclick=e=>{if(e.target===$('switchModal'))$('switchModal').hidden=true};
 $('checkAll').onclick=async()=>{
   const pool=(state.view&&state.view.pool)||[];
+  if(!pool.length){setMsg('allCheckStatus','地址池为空，没有可检查的地址');return}
   const id=await startCheck(pool,'all');
   state.allTask={state:'running',results:[],total:pool.length};state.allTaskUrls=pool;
   $('allCheckStatus').textContent=`检查中 0/${pool.length}`;
-  renderAddrList(state.view);
+  renderAddressBook(state.view);
   await pollTask(id,'all');
 };
-$('discover').onclick=async()=>{
-  // Discovering replaces the pool; checking while it runs would use a stale
-  // list, so keep the check button disabled until the new pool is loaded.
-  const b=$('discover'),chk=$('checkAll');
-  b.disabled=true;chk.disabled=true;b.textContent='获取中…';chk.textContent='获取中禁用';
+$('updateAll').onclick=async()=>{
+  const b=$('updateAll'),chk=$('checkAll');
+  const total=((state.view&&state.view.address_book&&state.view.address_book.sources)||[]).length;
+  if(!total){setMsg('sourceMsg','还没有添加地址列表页');return}
+  b.disabled=true;chk.disabled=true;b.textContent='更新中…';
   try{
-    const r=await api('/api/discover',{method:'POST'});
-    if(state.view)state.view.discover_info=r.info;
-    if(!$('switchModal').hidden&&state.view)renderAddrList(state.view);
-    await load();
+    const r=await api('/api/sources/check',{method:'POST'});
+    const list=(r&&r.results)||[];
+    const ok=list.filter(x=>x.ok).length;
+    const added=list.reduce((n,x)=>n+((x.added||[]).length),0);
+    setMsg('sourceMsg',`已更新 ${ok}/${list.length} 个列表页，新增 ${added} 个地址`,ok!==list.length);
+    await reloadAll();
   }finally{
-    b.disabled=false;chk.disabled=false;
-    b.textContent='获取最新地址';chk.textContent='检查连通性';
+    b.disabled=false;chk.disabled=false;b.textContent='更新全部列表页';
   }
 };
+$('manualAdd').onclick=async()=>{
+  const urls=$('manualInput').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(!urls.length){setMsg('manualMsg','请先粘贴至少一个地址',true);return}
+  const r=await api('/api/address',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
+  if(!r.ok){setMsg('manualMsg',r.error||'添加失败',true);return}
+  let msg=`已添加 ${r.added.length} 个`;
+  if(r.duplicates.length)msg+=`，重复 ${r.duplicates.length} 个已跳过`;
+  if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
+  setMsg('manualMsg',msg,!!r.invalid.length);
+  $('manualInput').value='';
+  await reloadAll();
+};
+$('sourceAdd').onclick=async()=>{
+  const urls=$('sourceInput').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(!urls.length){setMsg('sourceMsg','请先粘贴至少一个列表页地址',true);return}
+  const r=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
+  if(!r.ok){setMsg('sourceMsg',r.error||'添加失败',true);return}
+  let msg=`已添加 ${r.added.length} 个列表页`;
+  if(r.duplicates.length)msg+=`，已存在 ${r.duplicates.length} 个（可直接点「更新」）`;
+  if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
+  setMsg('sourceMsg',msg,!!r.invalid.length);
+  $('sourceInput').value='';
+  let found=0;
+  for(const s of r.added){
+    const u=await api('/api/sources/'+encodeURIComponent(s.id)+'/update',{method:'POST'});
+    if(u&&u.ok)found+=u.found;
+  }
+  if(r.added.length)setMsg('sourceMsg',msg+`；本次发现 ${found} 个地址`,!!r.invalid.length);
+  await reloadAll();
+};
+$('obSaveAddr').onclick=async()=>{
+  const urls=$('obUrls').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(!urls.length){setMsg('obAddrMsg','请先粘贴至少一个地址',true);return}
+  const b=$('obSaveAddr');b.disabled=true;b.textContent='保存中…';
+  try{
+    const r=await api('/api/address',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
+    if(!r.ok){setMsg('obAddrMsg',r.error||'保存失败',true);return}
+    let msg=`已添加 ${r.added.length} 个`;
+    if(r.duplicates.length)msg+=`，重复 ${r.duplicates.length} 个`;
+    if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
+    setMsg('obAddrMsg',msg,!!r.invalid.length);
+    if(!r.added.length)return;
+    // Stay on this card while the probe runs (the message above is the only
+    // feedback the user has), then let the finishing poll swap in the list.
+    setMsg('obAddrMsg',msg+'；正在检查连通性…',!!r.invalid.length);
+    b.textContent='检查中…';
+    const id=await startCheck(r.added,'current');
+    state.currentTask=id;
+    await pollTask(id,'current');
+  }finally{
+    b.disabled=!!state.currentTask;
+    b.textContent=state.currentTask?'检查中…':'保存并检查';
+  }
+};
+$('obSaveSources').onclick=async()=>{
+  const urls=$('obSources').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(!urls.length){setMsg('obSrcMsg','请先粘贴至少一个列表页地址',true);return}
+  const b=$('obSaveSources');b.disabled=true;b.textContent='添加中…';
+  try{
+    const r=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
+    if(!r.ok){setMsg('obSrcMsg',r.error||'添加失败',true);return}
+    let msg=`已添加 ${r.added.length} 个列表页`;
+    if(r.duplicates.length)msg+=`，已存在 ${r.duplicates.length} 个`;
+    if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
+    setMsg('obSrcMsg',msg,!!r.invalid.length);
+    $('obSources').value='';
+    let found=0;
+    for(const s of r.added){
+      const u=await api('/api/sources/'+encodeURIComponent(s.id)+'/update',{method:'POST'});
+      if(u&&u.ok)found+=u.found;
+    }
+    if(r.added.length)setMsg('obSrcMsg',msg+`；本次发现 ${found} 个地址`,false);
+    await load();
+  }finally{b.disabled=false;b.textContent='添加并更新'}
+};
+$('addrTip').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-tip]');
+  if(!b)return;
+  if(b.dataset.tip==='check'){
+    const urls=((state.view&&state.view.address_book&&state.view.address_book.merged)||[]).map(m=>m.url);
+    if(!urls.length)return;
+    b.disabled=true;
+    const id=await startCheck(urls,'all');
+    state.allTask={state:'running',results:[],total:urls.length};state.allTaskUrls=urls;
+    await pollTask(id,'all');
+  }else if(b.dataset.tip==='switch'){
+    await switchTo(b.dataset.url,b);
+  }else{
+    $('switchModal').hidden=false;
+    renderAddressBook(state.view);
+  }
+});
 $('settingsBtn').onclick=()=>{$('settingsModal').hidden=false};
 $('settingsClose').onclick=()=>{$('settingsModal').hidden=true};
 $('settingsModal').onclick=e=>{if(e.target===$('settingsModal'))$('settingsModal').hidden=true};
@@ -1262,11 +1591,6 @@ $('doctor').onclick=async()=>{
   $('diagBody').hidden=false;$('diagBody').textContent='正在诊断，请稍候…';
   const r=await api('/api/doctor',{method:'POST'});$('diagBody').textContent=r.text;
 };
-$('add').onclick=async()=>{
-  await api('/api/address',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:$('newurl').value})});
-  $('newurl').value='';await load();
-};
-$('remove').onclick=async()=>{await api('/api/address/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:state.view&&state.view.selected})});await load(true)};
 $('saveProxy').onclick=async()=>{await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({proxy:$('proxy').value.trim()})});await load()};
 $('prev').onclick=()=>{state.page=Math.max(1,state.page-1);load();window.scrollTo({top:0,behavior:'smooth'})};
 $('next').onclick=()=>{state.page++;load();window.scrollTo({top:0,behavior:'smooth'})};
@@ -1292,6 +1616,65 @@ def _discover_info() -> dict | None:
     return {k: info.get(k) for k in ("checked_at", "found", "added")}
 
 
+def _payload_urls(url: str, urls: list[str]) -> list[str]:
+    """Merge the single-address and batch fields, drop blanks, keep order."""
+    values: list[str] = []
+    if url and url.strip():
+        values.append(url.strip())
+    for item in urls or []:
+        text = str(item or "").strip()
+        if text:
+            values.append(text)
+    return values
+
+
+def _address_book(cfg: dict, probes: list[dict]) -> dict:
+    data = addrbook.summarize(cfg, probes)
+    data["selected"] = cfg.get("selected", "")
+    return data
+
+
+def _ensure_selected(cfg: dict) -> None:
+    """Give the very first address the "current" role.
+
+    This is not auto-switching: nothing was selected before, and leaving the
+    header at "no address configured" right after the user pasted one reads as
+    "my address was not saved". Switching between several addresses still obeys
+    ``auto_switch``.
+    """
+    if cfg.get("selected"):
+        return
+    urls = addrbook.merged_urls(cfg)
+    if urls:
+        cfg["selected"] = urls[0]
+
+
+
+def _repair_selected(cfg: dict) -> None:
+    """Keep ``selected`` inside the pool.
+
+    Default is to clear it (the panel then says "no current address" instead of
+    silently pointing at something that no longer exists). Only an explicit
+    ``auto_switch`` moves to another address, and then only to one that was
+    actually probed as reachable.
+    """
+    urls = addrbook.merged_urls(cfg)
+    if (cfg.get("selected") or "") in urls:
+        return
+    cfg["selected"] = ""
+    if not cfg.get("auto_switch") or not urls:
+        return
+    probes = {p["url"]: p for p in store.list_probes()}
+    for url in urls:
+        if (probes.get(url) or {}).get("ok"):
+            cfg["selected"] = url
+            return
+
+
+
+DOC_URL = "https://gitee.com/roshason/starebook/blob/master/docs/address-sources.md"
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     # Show the current mirror immediately, before the first (potentially slow)
@@ -1303,6 +1686,7 @@ def index() -> HTMLResponse:
     return HTMLResponse(
         HTML.replace("__SELECTED_HREF__", selected or "#")
             .replace("__SELECTED_TEXT__", text)
+            .replace("__DOC_URL__", DOC_URL)
     )
 
 
@@ -1360,6 +1744,14 @@ def view(
             pool = home.get("books", [])
             zh_status = zh_channel.status()
         subcat_status = subcat.ensure_started(pool, cfg) if pool else subcat.status()
+    book = _address_book(cfg, probes)
+    # First-run guidance only when there is genuinely nothing yet: no address,
+    # no list page, and an empty list. Returning users must never see it.
+    book["show_onboarding"] = (
+        book["total_configured"] == 0
+        and not book["sources"]
+        and not books.get("total")
+    )
     return {
         **books,
         "view": "new" if new_mode else ("zh" if zh_mode else "all"),
@@ -1372,7 +1764,9 @@ def view(
         "catchup": books.get("catchup") or window.plan_catchup(cfg),
         "catchup_task": catchup.status(),
         "selected": cfg["selected"],
-        "pool": [item["url"] for item in cfg.get("pool", [])],
+        # Kept for older clients: now the merged pool (manual + list pages).
+        "pool": [row["url"] for row in book["merged"]],
+        "address_book": book,
         "probes": probes,
         "proxy": cfg.get("proxy", ""),
         "discover_info": _discover_info(),
@@ -1428,10 +1822,10 @@ def update_config(payload: ProxyPayload) -> dict:
 
 @app.post("/api/discover")
 def discover() -> dict:
+    """Update every list page once (the old "get the latest addresses" button)."""
     cfg = load_config()
     detail = addresses.discover_detail(cfg)
     info = detail.get("info", {})
-    # Keep source URLs server-side; the UI only needs the aggregate result.
     return {
         "ok": True,
         "added": detail.get("added", []),
@@ -1439,25 +1833,105 @@ def discover() -> dict:
     }
 
 
-@app.post("/api/address")
-def add_address(payload: UrlPayload) -> dict:
+@app.get("/api/address-book")
+def address_book() -> dict:
+    """Address-only view, so the switch dialog can refresh without the book list."""
     cfg = load_config()
-    url = normalize_url(payload.url)
-    if not any(item["url"] == url for item in cfg.get("pool", [])):
-        cfg.setdefault("pool", []).append({"url": url, "note": "手动添加"})
+    return {
+        "ok": True,
+        "address_book": _address_book(cfg, store.list_probes()),
+        "discover_info": _discover_info(),
+    }
+
+
+@app.post("/api/address")
+def add_address(payload: AddressPayload) -> dict:
+    cfg = load_config()
+    urls = _payload_urls(payload.url, payload.urls)
+    if not urls:
+        return {"ok": False, "error": "没有可添加的地址", "added": [],
+                "duplicates": [], "invalid": []}
+    outcome = addrbook.add_manual(cfg, urls)
+    if outcome["added"]:
+        _ensure_selected(cfg)
         save_config(cfg)
-    return {"ok": True}
+    return {"ok": True, **outcome}
 
 
 @app.post("/api/address/remove")
 def remove_address(payload: UrlPayload) -> dict:
     cfg = load_config()
-    url = normalize_url(payload.url)
-    cfg["pool"] = [item for item in cfg.get("pool", []) if item["url"] != url]
-    if cfg.get("selected") == url and cfg["pool"]:
-        cfg["selected"] = cfg["pool"][0]["url"]
+    try:
+        outcome = addrbook.remove_manual(cfg, payload.url)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if outcome["removed"]:
+        _repair_selected(cfg)
+        save_config(cfg)
+    return {"ok": True, **outcome}
+
+
+@app.post("/api/sources")
+def add_sources(payload: AddressPayload) -> dict:
+    cfg = load_config()
+    urls = _payload_urls(payload.url, payload.urls)
+    if not urls:
+        return {"ok": False, "error": "没有可添加的列表页", "added": [],
+                "duplicates": [], "invalid": []}
+    outcome = addrbook.add_sources(cfg, urls)
+    if outcome["added"]:
+        save_config(cfg)
+    return {"ok": True, **outcome}
+
+
+@app.patch("/api/sources/{sid}")
+def patch_source(sid: str, payload: SourcePatchPayload) -> dict:
+    cfg = load_config()
+    outcome = addrbook.patch_source(cfg, sid, payload.url, payload.title)
+    if outcome["ok"]:
+        save_config(cfg)
+    return outcome
+
+
+@app.delete("/api/sources/{sid}")
+def delete_source(sid: str) -> dict:
+    cfg = load_config()
+    outcome = addrbook.delete_source(cfg, sid)
+    if outcome["ok"]:
+        _repair_selected(cfg)
+        save_config(cfg)
+    return outcome
+
+
+@app.post("/api/sources/{sid}/update")
+def update_source(sid: str) -> dict:
+    """Fetch one list page and reconcile it. Failure keeps every address."""
+    cfg = load_config()
+    source = addrbook.find_source(cfg, sid)
+    if source is None:
+        return {"ok": False, "error": "列表页不存在", "found": 0, "added": [],
+                "removed": [], "kept": 0}
+    fetched = addresses.fetch_list(source["url"], cfg)
+    outcome = addrbook.apply_update(cfg, sid, fetched)
+    _repair_selected(cfg)
+    _ensure_selected(cfg)
     save_config(cfg)
-    return {"ok": True}
+    return outcome
+
+
+@app.post("/api/sources/check")
+def update_all_sources() -> dict:
+    """Sequential on purpose: a handful of pages must not become a burst."""
+    cfg = load_config()
+    results = []
+    for source in list(cfg.get("sources", [])):
+        fetched = addresses.fetch_list(source["url"], cfg)
+        outcome = addrbook.apply_update(cfg, source["id"], fetched)
+        results.append({"id": source["id"], **outcome})
+    _repair_selected(cfg)
+    _ensure_selected(cfg)
+    save_config(cfg)
+    return {"ok": True, "results": results}
 
 
 @app.post("/api/select")
@@ -1471,7 +1945,15 @@ def select_address(payload: UrlPayload) -> dict:
     render time instead.
     """
     cfg = load_config()
-    cfg["selected"] = normalize_url(payload.url)
+    try:
+        url = normalize_url(payload.url)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    # v1.4.1: only an address in the pool can become the current one. Without
+    # this, a stale UI could point the whole panel at a removed address.
+    if url not in addrbook.merged_urls(cfg):
+        return {"ok": False, "error": "该地址不在地址池中，请先添加"}
+    cfg["selected"] = url
     save_config(cfg)
     return {"ok": True}
 

@@ -308,7 +308,9 @@ def test_misleading_rotation_wording_is_replaced_by_explicit_recheck():
 
 def test_switch_sets_notice_without_force_and_refresh_clears_it():
     script = _script()
-    assert "state.switchNotice=btn.dataset.go" in script
+    # v1.4.1 moved the switch into a helper so the same code serves the pool row
+    # and the "only one usable address" notice.
+    assert "state.switchNotice=url" in script
     assert "await load(false,'地址已切换')" in script   # never auto re-fetch
     assert "state.switchNotice=''" in script
     # The clear belongs to a real 检查新书 run, not to every render.
