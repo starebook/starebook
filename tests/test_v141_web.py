@@ -268,6 +268,11 @@ def test_adding_never_starts_a_probe(client):
     block = script.split("$('obSaveAddr').onclick", 1)[1].split("$('obSaveSources')", 1)[0]
     assert "startCheck" not in block
     assert "reloadAll()" in block
+    # A list page is read once on add, and that read must show progress: with a
+    # bare await the dialog looks frozen for the seconds github takes.
+    lp = script.split("async function addListPages", 1)[1].split("$('sourceAdd')", 1)[0]
+    assert "读取中…" in lp
+    assert "btn.disabled=true" in lp
 
 
 def test_deleting_the_active_address_prefers_a_usable_one(client):
@@ -288,3 +293,58 @@ def test_deleting_the_active_address_prefers_a_usable_one(client):
     store.save_probes([{"url": "https://c.test", "ok": True, "latency_ms": 20, "note": "正常"}])
     client.post("/api/address/remove", json={"url": "https://b.test"})
     assert _book(client)["selected"] == "https://c.test"
+
+
+def test_a_list_page_that_yields_nothing_still_shows_the_first_run_card(client, monkeypatch):
+    """Empty table + configured page reads as "my books vanished".
+
+    With no address to switch to there is nothing to browse, so the card must
+    come back even though a list page is still configured.
+    """
+    monkeypatch.setattr(
+        addresses, "fetch_list",
+        lambda url, cfg=None: {"ok": False, "addresses": [], "error": "HTTP 404"},
+    )
+    sid = client.post("/api/sources", json={"urls": ["https://lists.test/x"]}).json()["added"][0]["id"]
+    client.post(f"/api/sources/{sid}/update")
+    data = client.get("/api/view?mode=new").json()
+    assert data["address_book"]["total_configured"] == 0
+    assert data["address_book"]["show_onboarding"] is True
+    assert client.get("/").text.count('id="obSrcNote"') == 1
+
+
+def test_deleting_the_last_address_leaves_nothing_and_closes_the_dialog(client):
+    client.post("/api/address", json={"urls": ["https://a.test"]})
+    assert client.post("/api/address/remove", json={"url": "https://a.test"}).json()["ok"]
+    data = client.get("/api/view?mode=new").json()
+    assert data["address_book"]["total_configured"] == 0
+    assert data["address_book"]["show_onboarding"] is True
+    script = client.get("/").text.split("<script>", 1)[1]
+    assert "if(after&&after.total_configured===0)$('switchModal').hidden=true" in script
+
+
+def test_status_notice_carries_no_buttons(client):
+    """The address row above already has both actions; repeating them here made
+    the user choose between two identical doors."""
+    html = client.get("/").text
+    script = html.split("<script>", 1)[1]
+    tip = script.split("function renderAddrTip", 1)[1].split("function renderOnboard", 1)[0]
+    assert "<button" not in tip
+    assert "尚未检查地址可用性" in tip
+    assert "当前没有可用地址" in tip
+
+
+def test_list_pages_are_not_echoed_below_the_pool(client):
+    """Every parsed address is already a pool row with its origin labelled."""
+    html = client.get("/").text
+    assert 'id="sourceList"' not in html
+    script = html.split("<script>", 1)[1]
+    assert "data-src-update" not in script
+    assert "data-src-del" not in script
+    assert "id=\"srcLine\"" in html or "id='srcLine'" in html or "srcLine" in html
+
+
+def test_challenge_badge_says_usable_not_the_mechanism(client):
+    """The user asked "pass or fail"; naming the mechanism answered neither."""
+    script = client.get("/").text.split("<script>", 1)[1]
+    assert "可用（需浏览器验证）" in script

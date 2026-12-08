@@ -260,3 +260,17 @@ def test_challenge_page_counts_as_usable_but_is_labelled():
     assert summary["state"] == addrbook.STATE_SINGLE_AVAILABLE
     assert summary["available"] == ["https://a.test"]
     assert summary["merged"][0]["probe"]["challenge"] is True
+
+
+def test_deleting_a_list_page_address_keeps_the_reported_count_honest():
+    """"发现 22 个地址" next to an empty pool sends users hunting a bug."""
+    cfg = _cfg()
+    sid = addrbook.add_sources(cfg, ["https://lists.test/x"])["added"][0]["id"]
+    addrbook.apply_update(
+        cfg, sid, {"ok": True, "addresses": ["https://a.test", "https://b.test"], "error": ""}
+    )
+    assert cfg["sources"][0]["last_found"] == 2
+
+    addrbook.remove_address(cfg, "https://a.test")
+    assert cfg["sources"][0]["addresses"] == ["https://b.test"]
+    assert cfg["sources"][0]["last_found"] == 1

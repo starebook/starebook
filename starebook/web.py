@@ -353,6 +353,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="onboard" id="onboard" hidden>
     <h2>先添加一个站点地址</h2>
     <div class="hint" style="margin:0">盯书机不内置站点地址。你可以粘贴自己已有的地址，或添加一个包含地址的列表页。</div>
+    <div class="addr-tip bad" id="obSrcNote" hidden></div>
     <div class="onboard-grid">
       <div class="onboard-card">
         <b>我有站点地址</b>
@@ -415,11 +416,9 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
           <button class="mini" id="sourceAdd">添加并更新</button>
         </div>
         <div class="addr-msg" id="sourceMsg"></div>
+        <div class="hint" id="srcLine" style="margin:2px 0 0"></div>
       </div>
       <p class="hint" style="margin:2px 0 0">不知道去哪找列表页？见 <a href="__DOC_URL__" target="_blank" rel="noopener">参考地址列表</a>（手动复制，不会自动请求）。</p>
-
-      <h3 class="sec">已添加的地址列表页</h3>
-      <div id="sourceList"></div>
     </div>
   </div>
 </div>
@@ -477,7 +476,12 @@ function params(){
   const p=new URLSearchParams({sort:a.sort,fmt:a.fmt,language:a.language,category:a.category,keyword:a.keyword,page:state.page,mode:state.mode});
   return p
 }
-function stateOf(p){if(!p)return{label:'未检测',cls:'badge'};if(p.ok)return{label:'正常',cls:'ok'};return{label:(p.note||'失败'),cls:'bad'}}
+function stateOf(p){
+  // One label for one fact, wherever it is shown: the header badge and the pool
+  // row must not disagree about the same address.
+  const st=probeState(p);
+  return {label:st.text,cls:st.cls};
+}
 function fmtClass(f){const m={EPUB:'EPUB',PDF:'PDF',MOBI:'MOBI',AZW3:'AZW3',DJVU:'DJVU',TXT:'TXT'};return 'fmt fmt-'+(m[f]||'OTHER')}
 function setBusy(on,text){
   $('loadingStrip').hidden=!on;
@@ -1110,7 +1114,8 @@ function probeState(p){
   if(p.ok)return {text:'正常',cls:'ok'};
   // Reachable, but the site wants a browser check. Amber, not red: the address
   // is usable (a book link lands in the browser, which passes the check).
-  if(p.challenge)return {text:'需浏览器验证',cls:'warn'};
+  // The label must answer "does this work", not name the mechanism.
+  if(p.challenge)return {text:'可用（需浏览器验证）',cls:'warn'};
   return {text:(p.note||'失败'),cls:'bad'};
 }
 function setMsg(id,text,bad){
@@ -1174,24 +1179,14 @@ function renderAddressBook(d){
     </div>`;
   }).join(''):'<div class="hint">地址池为空。在上面「添加地址」里填一个站点地址，或添加地址列表页。</div>';
 
+  // One line, no repetition of the list: every address it yielded is already
+  // in the pool above, with its origin labelled. Users only need to know
+  // whether a list page exists at all, for the "更新全部列表页" button above.
   const srcs=ab.sources||[];
-  $('sourceList').innerHTML=srcs.length?srcs.map(s=>{
-    // "never updated" must key off the timestamp, not last_ok: a page that was
-    // written without a check can carry last_ok=false and would otherwise read
-    // "更新失败 · 上次更新 从未更新" at the same time.
-    const never=!s.last_checked_at;
-    const st=never?{text:'从未更新',cls:'badge'}:(s.last_ok?{text:'更新正常',cls:'ok'}:{text:'更新失败',cls:'bad'});
-    return `<div class="src-row" data-sid="${esc(s.id)}">
-      <div class="src-head"><b>${esc(s.title||'列表页')}</b><span class="url">${esc(s.url)}</span>
-        <span class="src-ops">
-          <button class="ghost mini" data-src-update="${esc(s.id)}">更新</button>
-          <button class="ghost mini" data-src-edit="${esc(s.id)}">修改</button>
-          <button class="ghost mini" data-src-del="${esc(s.id)}">删除</button>
-        </span></div>
-      <div class="src-meta"><span class="${st.cls}">${esc(st.text)}</span><span>发现 ${s.address_count} 个地址</span><span>上次更新 ${esc(fmtWhen(s.last_checked_at))}</span></div>
-      ${s.last_error?`<div class="src-err">${esc(s.last_error)}</div>`:''}
-    </div>`;
-  }).join(''):'<div class="hint">还没有添加地址列表页。添加后可以从公开列表更新地址池。</div>';
+  const lastSrc=srcs.map(s=>s.last_checked_at||0).sort((a,b)=>b-a)[0];
+  $('srcLine').textContent=srcs.length
+    ? `已添加 ${srcs.length} 个列表页，上次读取 ${fmtWhen(lastSrc)}。它们只是来源，解析出的地址都在上面的地址池里。`
+    : '还没有添加列表页。';
 
   $('poolList').querySelectorAll('button[data-go]').forEach(b=>b.onclick=()=>switchTo(b.dataset.go,b));
   $('poolList').querySelectorAll('button[data-del-url]').forEach(b=>b.onclick=async()=>{
@@ -1217,44 +1212,11 @@ function renderAddressBook(d){
         : `已删除 ${url}。`;
     }
     await reloadAll();
-  });
-  $('sourceList').querySelectorAll('button[data-src-update]').forEach(b=>b.onclick=async()=>{
-    b.disabled=true;b.textContent='更新中…';
-    const r=await api('/api/sources/'+encodeURIComponent(b.dataset.srcUpdate)+'/update',{method:'POST'});
-    if(r&&r.ok)setMsg('sourceMsg',`更新完成：发现 ${r.found} 个地址，新增 ${r.added.length} 个，移除 ${r.removed.length} 个`);
-    else setMsg('sourceMsg',`更新失败：${(r&&r.error)||'未知错误'}。已保留上次发现的地址`,true);
-    await reloadAll();
-  });
-  $('sourceList').querySelectorAll('button[data-src-del]').forEach(b=>b.onclick=async()=>{
-    const row=b.closest('.src-row');
-    const name=row?row.querySelector('b').textContent:'该列表页';
-    if(!confirm(`删除列表页「${name}」？\n删除后不再从该页面更新，已发现的地址会保留在地址池中。`))return;
-    b.disabled=true;
-    const r=await api('/api/sources/'+encodeURIComponent(b.dataset.srcDel),{method:'DELETE'});
-    if(r&&r.ok)setMsg('sourceMsg',`已删除，保留 ${r.kept} 个地址`);
-    else setMsg('sourceMsg',(r&&r.error)||'删除失败',true);
-    await reloadAll();
-  });
-  $('sourceList').querySelectorAll('button[data-src-edit]').forEach(b=>b.onclick=()=>{
-    const row=b.closest('.src-row');
-    const s=srcs.find(x=>x.id===b.dataset.srcEdit);
-    if(!s||!row)return;
-    row.innerHTML=`<div style="display:flex;flex-direction:column;gap:7px">
-      <input class="edit-url" value="${esc(s.url)}" placeholder="列表页地址">
-      <input class="edit-title" value="${esc(s.title||'')}" placeholder="显示名称（留空则用域名）">
-      <div class="row"><button class="mini" data-src-save>保存</button><button class="ghost mini" data-src-cancel>取消</button>
-      <span class="hint" style="margin:0">改地址不会动已发现的地址；下次更新成功后才按新页面结果对账</span></div>
-    </div>`;
-    row.querySelector('[data-src-cancel]').onclick=()=>renderAddressBook({address_book:ab});
-    row.querySelector('[data-src-save]').onclick=async()=>{
-      const url=row.querySelector('.edit-url').value.trim();
-      const title=row.querySelector('.edit-title').value.trim();
-      const r=await api('/api/sources/'+encodeURIComponent(b.dataset.srcEdit),
-        {method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,title})});
-      if(r&&r.ok)setMsg('sourceMsg','已保存');
-      else setMsg('sourceMsg',(r&&r.error)||'保存失败',true);
-      await reloadAll();
-    };
+    // Deleting the last address leaves nothing to switch between; keeping the
+    // dialog open strands the user in an empty list. Close it and let the
+    // first-run card explain what to do next.
+    const after=state.view&&state.view.address_book;
+    if(after&&after.total_configured===0)$('switchModal').hidden=true;
   });
 }
 function renderAddrTip(d){
@@ -1270,16 +1232,19 @@ function renderAddrTip(d){
     return;
   }
   let html='',bad=false;
+  // Text only. Every action here already has a button in the address row just
+  // above (切换地址 / 检查当前网址); repeating them in the notice made the user
+  // pick between two identical doors.
   if(ab.state==='UNKNOWN'){
-    html='尚未检查地址可用性。<button class="ghost mini" data-tip="check">检查连通性</button>';
+    html='尚未检查地址可用性。点上面的「检查当前网址」即可，只需几秒。';
   }else if(ab.state==='NONE_AVAILABLE'){
     bad=true;
-    html='<b>当前没有可用地址。</b>请检查网络、替换地址，或添加地址列表页。<button class="ghost mini" data-tip="check">检查连通性</button><button class="ghost mini" data-tip="manage">管理地址</button>';
+    html='<b>当前没有可用地址。</b>请检查网络，或点「切换地址」换一个地址。';
   }else if(ab.state==='SINGLE_AVAILABLE'&&!selOk){
     const only=(ab.available||[])[0]||'';
-    html=`仅发现 1 个可用地址。${only?`<button class="ghost mini" data-tip="switch" data-url="${esc(only)}">切换到 ${esc(only)}</button>`:''}<button class="ghost mini" data-tip="manage">添加地址列表页</button>`;
+    html=`仅发现 1 个可用地址${only?'（'+esc(only)+'）':''}，当前地址不可用。点「切换地址」换成它。`;
   }else if(ab.state==='MULTI_AVAILABLE'&&!selOk){
-    html=`发现 ${ab.available_count} 个可用地址，当前地址不可用。<button class="ghost mini" data-tip="manage">选择地址</button>`;
+    html=`发现 ${ab.available_count} 个可用地址，当前地址不可用。点「切换地址」挑一个。`;
   }
   el.innerHTML=html;
   el.hidden=!html;
@@ -1297,6 +1262,17 @@ function renderOnboard(d){
   // card performs, and both point at an address that does not exist yet.
   $('addrPanel').hidden=on;
   $('metaPanel').hidden=on;
+  // A configured list page can still yield nothing (its layout changed, or
+  // every address it gave was deleted). Silence there would look like the app
+  // forgot them, so say it plainly on the same card.
+  const srcCount=((d&&d.address_book&&d.address_book.sources)||[]).length;
+  const note=$('obSrcNote');
+  if(note){
+    note.hidden=!(on&&srcCount);
+    if(on&&srcCount){
+      note.textContent=`已添加 ${srcCount} 个地址列表页，但当前没有可用地址。可能是页面结构变了，或其中地址已被删除——把地址重新粘贴一次即可重新读取。`;
+    }
+  }
 }
 async function reloadAll(){
   await load(false);
@@ -1538,24 +1514,43 @@ $('manualAdd').onclick=async()=>{
   $('manualInput').value='';
   await reloadAll();
 };
-$('sourceAdd').onclick=async()=>{
-  const urls=$('sourceInput').value.split('\n').map(s=>s.trim()).filter(Boolean);
-  if(!urls.length){setMsg('sourceMsg','请先粘贴至少一个列表页地址',true);return}
-  const r=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
-  if(!r.ok){setMsg('sourceMsg',r.error||'添加失败',true);return}
-  let msg=`已添加 ${r.added.length} 个列表页`;
-  if(r.duplicates.length)msg+=`，已存在 ${r.duplicates.length} 个（可直接点「更新」）`;
-  if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
-  setMsg('sourceMsg',msg,!!r.invalid.length);
-  $('sourceInput').value='';
-  let found=0;
-  for(const s of r.added){
-    const u=await api('/api/sources/'+encodeURIComponent(s.id)+'/update',{method:'POST'});
-    if(u&&u.ok)found+=u.found;
-  }
-  if(r.added.length)setMsg('sourceMsg',msg+`；本次发现 ${found} 个地址`,!!r.invalid.length);
-  await reloadAll();
-};
+// Add list pages and read them once. Reading costs one HTTP fetch per page and
+// takes seconds; without a disabled button and a status line the dialog looks
+// frozen, the user clicks again, and "nothing happened" is the only impression.
+async function addListPages(inputId,btnId,btnLabel,msgId){
+  const urls=$(inputId).value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(!urls.length){setMsg(msgId,'请先粘贴至少一个列表页地址',true);return}
+  const btn=$(btnId);btn.disabled=true;btn.textContent='读取中…';
+  setMsg(msgId,'正在读取列表页，请稍候…');
+  try{
+    const r=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
+    if(!r||r.ok===false){setMsg(msgId,(r&&r.error)||'添加失败',true);return}
+    const added=r.added||[],dupes=r.duplicates||[],invalid=r.invalid||[];
+    // A page that is already configured is re-read instead of silently ignored:
+    // pasting it again is the user asking "read it again".
+    const ids=[...added.map(s=>s.id),...dupes];
+    if(!ids.length){
+      setMsg(msgId,`没有可读取的列表页；无效 ${invalid.length} 个：${invalid.join('、')}`,true);
+      return;
+    }
+    let found=0,newOnes=0,gone=0;const errs=[];
+    for(const id of ids){
+      const u=await api('/api/sources/'+encodeURIComponent(id)+'/update',{method:'POST'});
+      if(u&&u.ok){found+=u.found;newOnes+=(u.added||[]).length;gone+=(u.removed||[]).length}
+      else errs.push((u&&u.error)||'读取失败');
+    }
+    let msg=`读取 ${ids.length-errs.length}/${ids.length} 个列表页，发现 ${found} 个地址`;
+    if(newOnes)msg+=`，其中 ${newOnes} 个是新的`;
+    if(gone)msg+=`，${gone} 个已从页面移除`;
+    if(dupes.length)msg+=`（${dupes.length} 个此前已存在，已重新读取）`;
+    if(invalid.length)msg+=`；无效：${invalid.join('、')}`;
+    if(errs.length)msg+=`；${errs.length} 个读取失败：${errs[0]}`;
+    setMsg(msgId,msg,errs.length>0||invalid.length>0);
+    $(inputId).value='';
+    await reloadAll();
+  }finally{btn.disabled=false;btn.textContent=btnLabel}
+}
+$('sourceAdd').onclick=()=>addListPages('sourceInput','sourceAdd','添加并更新','sourceMsg');
 $('obSaveAddr').onclick=async()=>{
   const urls=$('obUrls').value.split('\n').map(s=>s.trim()).filter(Boolean);
   if(!urls.length){setMsg('obAddrMsg','请先粘贴至少一个地址',true);return}
@@ -1567,6 +1562,7 @@ $('obSaveAddr').onclick=async()=>{
     if(r.duplicates.length)msg+=`，重复 ${r.duplicates.length} 个`;
     if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
     setMsg('obAddrMsg',msg,!!r.invalid.length);
+    $('obUrls').value='';
     if(!r.added.length)return;
     // Adding never probes: a check costs a request per address, and re-running
     // one the user just ran wastes time. The list marks them 未检测 and the
@@ -1577,44 +1573,7 @@ $('obSaveAddr').onclick=async()=>{
     b.textContent='添加';
   }
 };
-$('obSaveSources').onclick=async()=>{
-  const urls=$('obSources').value.split('\n').map(s=>s.trim()).filter(Boolean);
-  if(!urls.length){setMsg('obSrcMsg','请先粘贴至少一个列表页地址',true);return}
-  const b=$('obSaveSources');b.disabled=true;b.textContent='添加中…';
-  try{
-    const r=await api('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
-    if(!r.ok){setMsg('obSrcMsg',r.error||'添加失败',true);return}
-    let msg=`已添加 ${r.added.length} 个列表页`;
-    if(r.duplicates.length)msg+=`，已存在 ${r.duplicates.length} 个`;
-    if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
-    setMsg('obSrcMsg',msg,!!r.invalid.length);
-    $('obSources').value='';
-    let found=0;
-    for(const s of r.added){
-      const u=await api('/api/sources/'+encodeURIComponent(s.id)+'/update',{method:'POST'});
-      if(u&&u.ok)found+=u.found;
-    }
-    if(r.added.length)setMsg('obSrcMsg',msg+`；本次发现 ${found} 个地址`,false);
-    await load();
-  }finally{b.disabled=false;b.textContent='添加并更新'}
-};
-$('addrTip').addEventListener('click',async e=>{
-  const b=e.target.closest('button[data-tip]');
-  if(!b)return;
-  if(b.dataset.tip==='check'){
-    const urls=((state.view&&state.view.address_book&&state.view.address_book.merged)||[]).map(m=>m.url);
-    if(!urls.length)return;
-    b.disabled=true;
-    const id=await startCheck(urls,'all');
-    state.allTask={state:'running',results:[],total:urls.length};state.allTaskUrls=urls;
-    await pollTask(id,'all');
-  }else if(b.dataset.tip==='switch'){
-    await switchTo(b.dataset.url,b);
-  }else{
-    $('switchModal').hidden=false;
-    renderAddressBook(state.view);
-  }
-});
+$('obSaveSources').onclick=()=>addListPages('obSources','obSaveSources','添加并更新','obSrcMsg');
 $('settingsBtn').onclick=()=>{$('settingsModal').hidden=false};
 $('settingsClose').onclick=()=>{$('settingsModal').hidden=true};
 $('settingsModal').onclick=e=>{if(e.target===$('settingsModal'))$('settingsModal').hidden=true};
@@ -1785,13 +1744,11 @@ def view(
             zh_status = zh_channel.status()
         subcat_status = subcat.ensure_started(pool, cfg) if pool else subcat.status()
     book = _address_book(cfg, probes)
-    # First-run guidance only when there is genuinely nothing yet: no address,
-    # no list page, and an empty list. Returning users must never see it.
-    book["show_onboarding"] = (
-        book["total_configured"] == 0
-        and not book["sources"]
-        and not books.get("total")
-    )
+    # First-run guidance only when there is genuinely nothing to browse: no
+    # address to switch to and no books on screen. A leftover list page that
+    # yields nothing is not a "configured" state -- showing an empty table then
+    # reads as "all my books vanished".
+    book["show_onboarding"] = book["total_configured"] == 0 and not books.get("total")
     return {
         **books,
         "view": "new" if new_mode else ("zh" if zh_mode else "all"),

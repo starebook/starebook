@@ -142,7 +142,10 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
             marker in lowered for marker in CHALLENGE_MARKERS
         ):
             result["challenge"] = True
-            result["note"] = "浏览器验证页（站点在线，盯书机暂不代过）"
+            # Plain "pass or fail" wording: the address works (a book link
+            # opens in the browser, which clears the check); what it does not
+            # do is let the app read the page itself.
+            result["note"] = "站点在线，要求浏览器验证"
         elif status != 200:
             result["note"] = _status_note(status)
         elif not any(marker.lower() in lowered for marker in MARKERS):

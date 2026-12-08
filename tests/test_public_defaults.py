@@ -82,7 +82,7 @@ def test_address_probe_never_autosolves_by_default(monkeypatch):
     out = addresses.probe("https://a.test")
     unlock.assert_not_called()
     assert out["ok"] is False
-    assert "浏览器验证页" in out["note"]
+    assert "浏览器验证" in out["note"]
 
 
 def test_check_new_without_address_never_touches_network(monkeypatch):

@@ -311,6 +311,9 @@ def remove_address(cfg: dict, url: str) -> dict:
         addresses = source.get("addresses", [])
         if normalized in addresses:
             source["addresses"] = [u for u in addresses if u != normalized]
+            # Keep the reported count honest. "发现 22 个地址" next to an empty
+            # pool is the kind of contradiction that sends users hunting a bug.
+            source["last_found"] = len(source["addresses"])
             touched.append(source.get("id") or "")
 
     if cfg.get("selected") == normalized:
