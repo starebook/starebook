@@ -25,9 +25,9 @@ HEADERS = {
 # is disabled, fail with an actionable message instead of a confusing
 # "PoW failed" (nothing was attempted).
 CHALLENGE_HINT = (
-    "站点要求浏览器验证（JS / PoW 挑战）。本项目默认不自动求解；"
-    "如需启用，请在 config.json 里设置 allow_pow = true（并自行确认你有权访问该站点），"
-    "或在浏览器手动通过后再试。"
+    "这个地址要求浏览器验证（JS / PoW 挑战），盯书机默认不代为求解，所以读不到内容。"
+    "可在「网络设置」里勾选「允许通过浏览器验证」后重试；"
+    "换一个不需要验证的地址也可以。"
 )
 
 # The mirror answers HTTP 200 with a short plain-text body when it throttles:
@@ -43,6 +43,27 @@ RATE_LIMIT_MARKERS = (
 
 class RateLimited(RuntimeError):
     """The mirror is throttling this IP. Retrying immediately makes it worse."""
+
+
+class ChallengeRequired(RuntimeError):
+    """The site wants a browser (JS / PoW) check that we did not attempt.
+
+    A dedicated type, not a bare RuntimeError: the caller has to react
+    differently (offer to enable ``allow_pow``) than it would to a network
+    failure, and the message alone is for humans.
+    """
+
+    def __init__(self, message: str = CHALLENGE_HINT) -> None:
+        super().__init__(message)
+
+
+class SiteHTTPError(RuntimeError):
+    """The page answered, but not with 200."""
+
+    def __init__(self, status: int, url: str = "") -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+        self.url = url
 
 
 def is_rate_limited(html: str) -> bool:
@@ -88,17 +109,17 @@ def fetch_page(
         base = f"{urlparse(url).scheme}://{urlparse(url).netloc}"
         sess = shared_session.get_unlocked_session(base, cfg)
         if sess is None:
-            raise RuntimeError(CHALLENGE_HINT)
+            raise ChallengeRequired()
         response = sess.get(url)
         if challenge.is_challenge(response.text):
             # Cookie expired mid-run; invalidate and retry once with a fresh solve.
             shared_session.invalidate()
             sess = shared_session.get_unlocked_session(base, cfg)
             if sess is None:
-                raise RuntimeError(CHALLENGE_HINT)
+                raise ChallengeRequired()
             response = sess.get(url)
         if response.status_code != 200:
-            raise RuntimeError(f"HTTP {response.status_code}")
+            raise SiteHTTPError(response.status_code, url)
         html = response.text
     else:
         with make_client(cfg) as client:
@@ -107,7 +128,7 @@ def fetch_page(
             html = response.text
     lowered = html.lower()
     if "checking your browser" in lowered or "just a moment" in lowered:
-        raise RuntimeError("浏览器验证页：站点要求 JS 挑战，请在浏览器中打开后再试")
+        raise ChallengeRequired()
     if is_rate_limited(html):
         # Never cache it: a throttled body would be replayed for the whole TTL.
         raise RateLimited("站点限流：本 IP 请求过多，请稍后重试或切换地址")

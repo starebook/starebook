@@ -44,7 +44,10 @@ class KeyPayload(BaseModel):
 
 
 class ProxyPayload(BaseModel):
-    proxy: str = ""
+    # Both optional: each control saves only its own field. ``None`` means
+    # "leave this setting alone", so toggling one cannot wipe the other.
+    proxy: str | None = None
+    allow_pow: bool | None = None
 
 
 class CheckStartPayload(BaseModel):
@@ -213,6 +216,8 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
 .refresh-btn{background:#fff;border-color:#f59e0b;color:#b45309}
 .refresh-btn:hover{background:#fffbeb}
 .badge{font-size:12px;padding:2px 9px;border-radius:12px;background:#f1f5f9;color:var(--muted)}
+.chk{display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;user-select:none}
+.chk input{width:15px;height:15px;margin:0;cursor:pointer;accent-color:var(--blue)}
 .badge.ok{background:#dcfce7;color:var(--green)}.badge.bad{background:#fee2e2;color:var(--red)}.badge.busy{background:#dbeafe;color:var(--blue)}
 .badge.warn{background:#fef3c7;color:var(--amber)}
 .modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;z-index:20;padding:20px}
@@ -451,6 +456,10 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
       <input id="proxy" size="28" placeholder="http://127.0.0.1:7897">
       <button class="ghost mini" id="saveProxy">保存代理</button>
     </div>
+    <div class="row" style="margin-top:12px;align-items:flex-start">
+      <label class="chk"><input type="checkbox" id="allowPow"> 允许通过站点的浏览器验证（JS / PoW）</label>
+    </div>
+    <div class="hint" style="margin:2px 0 0">部分镜像打开前会先做一次浏览器验证，盯书机默认不代为通过，因此读不到书。开启后它会自行完成这一步（只发验证所需的计算，不下载任何书）。请自行确认你有权访问该站点。改完立刻生效。</div>
     <pre class="diag" id="diagBody" hidden></pre>
   </div>
 </div>
@@ -1025,14 +1034,10 @@ async function pollRefresh(){
     const b=$('refreshBtn');b.disabled=false;b.textContent='检查新书';
     if(s.state==='done'||s.state==='failed'){
       // Re-read: the digest was just rewritten (or the last good one was kept).
+      // renderAll paints the failure notice from d.refresh, so it survives later
+      // reloads instead of being appended once and then wiped.
       state.zhDone=false;
       await load();
-      if(s.state==='failed'){
-        // A failed refresh must say so. The /api/view response can still be the
-        // valid cached digest, so the failure would otherwise be invisible.
-        const msg=(s.errors&&s.errors[0])||'未知原因';
-        $('status').innerHTML+=`<div class="warn">检查新书失败：${esc(msg)}<br>下方仍是上一次成功抓取的结果，可稍后再试。</div>`;
-      }
     }
     return false;
   };
@@ -1421,6 +1426,21 @@ async function load(force=false,busyText=''){
       if(state.refreshing)return;
       startRefresh();
     };
+    // 检查新书 的失败单独渲染：此时的 d.errors 还停留在上一次成功抓取的快照上，
+    // 不加这段就只剩一个「没变化」的列表，用户不知道刚才那次检查失败了。
+    const rf=d.refresh||{};
+    if(rf.state==='failed'){
+      const msg=(rf.errors&&rf.errors[0])||'未知原因';
+      const fix=rf.hint==='challenge'?`<button class="ghost mini" data-enable-pow>允许浏览器验证并重试</button>`:'';
+      $('status').innerHTML+=`<div class="warn">检查新书失败：${esc(msg)}${fix?'<br>'+fix:''}<br>下方仍是上一次成功抓取的结果，可稍后再试。</div>`;
+      const pow=$('status').querySelector('button[data-enable-pow]');
+      if(pow)pow.onclick=async()=>{
+        pow.disabled=true;pow.textContent='已开启，正在重试…';
+        await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({allow_pow:true})});
+        $('allowPow').checked=true;
+        await startRefresh();
+      };
+    }
     if(sub.state==='running'&&state.applied.category){
       $('status').innerHTML+='<br><span class="warn">分类信息补全中，按小类筛选的结果可能不完整；完成后自动刷新。</span>';
     }
@@ -1574,8 +1594,20 @@ $('obSaveAddr').onclick=async()=>{
   }
 };
 $('obSaveSources').onclick=()=>addListPages('obSources','obSaveSources','添加并更新','obSrcMsg');
-$('settingsBtn').onclick=()=>{$('settingsModal').hidden=false};
+// Settings must show the stored values, not an empty box the user is afraid to
+// touch: opening the dialog reads the current proxy and permission.
+async function loadSettings(){
+  const s=await api('/api/settings');
+  if(!s)return;
+  $('proxy').value=s.proxy||'';
+  $('allowPow').checked=!!s.allow_pow;
+}
+$('settingsBtn').onclick=async()=>{$('settingsModal').hidden=false;await loadSettings()};
 $('settingsClose').onclick=()=>{$('settingsModal').hidden=true};
+$('allowPow').onchange=async()=>{
+  const on=$('allowPow').checked;
+  await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({allow_pow:on})});
+};
 $('settingsModal').onclick=e=>{if(e.target===$('settingsModal'))$('settingsModal').hidden=true};
 $('doctor').onclick=async()=>{
   $('diagBody').hidden=false;$('diagBody').textContent='正在诊断，请稍候…';
@@ -1751,6 +1783,10 @@ def view(
     book["show_onboarding"] = book["total_configured"] == 0 and not books.get("total")
     return {
         **books,
+        # Last 检查新书 outcome. Carried in the view so the failure notice is
+        # re-rendered from data: appending it once in the poll loop meant any
+        # later reload silently erased the only explanation and its fix button.
+        "refresh": service.refresh_status(),
         "view": "new" if new_mode else ("zh" if zh_mode else "all"),
         "subcat": subcat_status,
         # ``zh`` is the POOL metadata (complete / class_count / paging_requests)
@@ -1809,12 +1845,29 @@ def doctor() -> dict:
     return {"ok": True, "text": addresses.diagnose(load_config())}
 
 
+@app.get("/api/settings")
+def read_settings() -> dict:
+    cfg = load_config()
+    return {
+        "proxy": cfg.get("proxy", ""),
+        "allow_pow": bool(cfg.get("allow_pow", False)),
+    }
+
+
 @app.post("/api/config")
 def update_config(payload: ProxyPayload) -> dict:
     cfg = load_config()
-    cfg["proxy"] = payload.proxy.strip()
+    if payload.proxy is not None:
+        cfg["proxy"] = payload.proxy.strip()
+    if payload.allow_pow is not None:
+        cfg["allow_pow"] = bool(payload.allow_pow)
+        # A site's answer is cached per session; drop it so the next request
+        # re-evaluates with the new permission instead of replaying the old
+        # refusal.
+        from . import session as shared_session
+        shared_session.invalidate()
     save_config(cfg)
-    return {"ok": True}
+    return {"ok": True, "allow_pow": bool(cfg.get("allow_pow", False))}
 
 
 @app.post("/api/discover")

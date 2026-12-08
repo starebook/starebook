@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from . import addresses, i18n, ingested, library, store, subcat, window, zh_channel
 from .config import load_config, normalize_url
-from .fetcher import fetch_page
+from .fetcher import ChallengeRequired, SiteHTTPError, fetch_page
 from .parser import large_cover, parse_books, parse_category_tree
 
 # Frequently used languages first in the picker; everything else stays in the
@@ -759,10 +759,10 @@ def check_new(cfg: dict) -> dict:
     errors: list[str] = []
     notes: list[str] = []
 
-    def failed(reason: str) -> dict:
+    def failed(reason: str, hint: str = "") -> dict:
         return {
             "ok": False, "stale": True, "new_books": 0, "pool_books": 0,
-            "errors": [reason], "fetched_at": now, "per_category": {},
+            "errors": [reason], "hint": hint, "fetched_at": now, "per_category": {},
         }
 
     # Public-release default ships no address. Never raise (which would 500
@@ -774,6 +774,10 @@ def check_new(cfg: dict) -> dict:
 
     try:
         categories_html = fetch_page(base + "/categories", cfg, True)
+    except ChallengeRequired as exc:
+        # Not a network problem: the site is up and asking for a browser check.
+        # Tag it so the UI can offer the one click that fixes it.
+        return failed(str(exc), hint="challenge")
     except Exception as exc:
         return failed(f"分类页获取失败：{addresses.describe_exception(exc)}")
     tree = parse_category_tree(categories_html)
@@ -914,6 +918,7 @@ _refresh: dict = {
     "books": 0,
     "new_books": 0,        # v1.4: genuinely appended uids this check
     "errors": [],
+    "hint": "",            # machine-readable next step, e.g. "challenge"
     "stale": False,
     "fetched_at": 0.0,
 }
@@ -937,7 +942,7 @@ def start_refresh(cfg: dict | None = None) -> dict:
             return {**_refresh, "errors": list(_refresh["errors"])}
         _refresh.update(
             state="running", started_at=time.time(), finished_at=0.0,
-            books=0, new_books=0, errors=[], stale=False, fetched_at=0.0,
+            books=0, new_books=0, errors=[], hint="", stale=False, fetched_at=0.0,
         )
     threading.Thread(target=_run_refresh, args=(dict(cfg),), daemon=True).start()
     return _refresh_snapshot()
@@ -950,23 +955,27 @@ def _run_refresh(cfg: dict) -> None:
     with its own TTL (v1.3 global cache key), and re-paging it on every check
     would waste requests for no benefit. A failed check leaves it untouched.
     """
-    state, books, new_books, errors, stale, fetched_at = (
-        "failed", 0, 0, [], False, 0.0,
+    state, books, new_books, errors, hint, stale, fetched_at = (
+        "failed", 0, 0, [], "", False, 0.0,
     )
     try:
         result = check_new(cfg)
         books = int(result.get("pool_books") or 0)
         new_books = int(result.get("new_books") or 0)
         errors = list(result.get("errors", [])) + list(result.get("notes", []))
+        hint = str(result.get("hint") or "")
         stale = bool(result.get("stale"))
         fetched_at = result.get("fetched_at") or 0.0
         state = "failed" if (stale or not result.get("ok")) else "done"
+    except ChallengeRequired:
+        hint = "challenge"
+        errors = [addresses.describe_exception(ChallengeRequired())]
     except Exception as exc:
         errors = [addresses.describe_exception(exc)]
     finally:
         with _refresh_lock:
             _refresh.update(
                 state=state, finished_at=time.time(), books=books,
-                new_books=new_books, errors=errors, stale=stale,
+                new_books=new_books, errors=errors, hint=hint, stale=stale,
                 fetched_at=fetched_at,
             )

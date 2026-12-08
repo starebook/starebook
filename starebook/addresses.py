@@ -36,9 +36,21 @@ def describe_exception(exc: Exception) -> str:
     """Turn raw client exceptions into short Chinese explanations for the UI."""
     name = type(exc).__name__
     text = str(exc).lower()
+    # Our own errors already carry a written Chinese explanation. Returning the
+    # class name instead ("连接异常（RuntimeError）") threw away the only part
+    # the user could act on -- that is what made a blocked first run look like
+    # an unexplained crash.
+    message = str(exc).strip()
+    if any("\u4e00" <= ch <= "\u9fff" for ch in message):
+        return message
     if name == "RateLimited":
         # Already a complete Chinese sentence written by the fetcher.
         return str(exc)
+    if name == "SiteHTTPError":
+        status = getattr(exc, "status", None)
+        if status:
+            return f"页面返回 {_status_note(status)}，无法读取"
+        return "页面返回异常状态"
     if name in ("HTTPStatusError", "HTTPError"):
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status:
@@ -144,8 +156,14 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
             result["challenge"] = True
             # Plain "pass or fail" wording: the address works (a book link
             # opens in the browser, which clears the check); what it does not
-            # do is let the app read the page itself.
-            result["note"] = "站点在线，要求浏览器验证"
+            # do is let the app read the page itself. Say where the permission
+            # lives, otherwise the next step (检查新书) fails for no visible
+            # reason.
+            result["note"] = (
+                "站点在线，要求浏览器验证"
+                if cfg.get("allow_pow", False)
+                else "站点在线，要求浏览器验证（读新书需在「网络设置」开启授权）"
+            )
         elif status != 200:
             result["note"] = _status_note(status)
         elif not any(marker.lower() in lowered for marker in MARKERS):
