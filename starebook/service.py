@@ -785,7 +785,10 @@ def check_new(cfg: dict) -> dict:
         return failed("分类页没有解析出任何分类（可能被限流，或站点结构有变）")
 
     parent_ids = [g["id"] for g in tree]
-    page_limit = max(1, int(cfg.get("parent_page_limit", 50)))
+    # v1.4.1: a check uses its own, smaller per-category depth. 全站最新 and
+    # the Chinese channel keep parent_page_limit (50) so their snapshots do
+    # not shrink just because the daily discovery stream got shorter.
+    page_limit = max(1, int(cfg.get("check_page_limit", 10)))
     pools: dict[int, list[dict]] = {}
     empty_classes: list[str] = []
 

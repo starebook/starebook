@@ -61,6 +61,11 @@ DEFAULT_CONFIG = {
     "per_category_limit": 12,
     "max_categories": 60,
     "parent_page_limit": 50,
+    # v1.4.1: one check collects the newest 10 books per top-level category
+    # (~390 total). 50 made the first run ~95 pages nobody would browse, so
+    # people marked everything seen and the browse/mark loop never happened.
+    # A smaller pool still brings a few dozen genuinely new books per check.
+    "check_page_limit": 10,
     # v1.2: 500 was a display cap, not a fetch cap. The 39 home pages already
     # hold ~1900 unique books at zero extra requests, so capping the site view
     # at 500 made "全站" look smaller than the 中文 view. This is an upper

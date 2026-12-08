@@ -114,13 +114,13 @@ h1{font-size:17px;margin:0;font-weight:600}
 main{max-width:1200px;margin:18px auto;padding:0 20px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px}
 .filter-panel{position:sticky;top:0;z-index:5;box-shadow:0 3px 12px rgba(15,23,42,.08)}
-/* Fetch time / coverage / subcat progress / errors scroll away with the list.
-   Only the filter controls and the stats line above stay pinned. */
+/* Fetch time / subcat progress / errors scroll away with the list. Only the
+   filter controls and the single stats line above stay pinned. */
 .meta-panel{padding:0 17px;margin:-4px 0 10px}
 .meta-line{display:flex;flex-wrap:wrap;gap:2px 14px}
 .meta-panel .hint{margin:4px 0 0}
 .meta-panel .busy-strip{margin-top:7px}
-#coverage:empty,#status:empty{display:none}
+#status:empty{display:none}
 /* v1.4 A: sits directly under the current-address row, so the re-check
    notice reads as part of the address it refers to (visual continuity). */
 .link-notice{margin-top:8px;padding:7px 10px;border-radius:6px;font-size:12px;line-height:1.5;background:#fff7ed;border:1px solid #fed7aa;color:#92400e}
@@ -324,7 +324,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 </div>
 <div class="panel filter-panel" id="filterPanel">
   <div class="view-tabs" id="viewTabs">
-    <button class="mini view-tab on" data-mode="new">新书流 <span class="n" id="newCount"></span></button>
+    <button class="mini view-tab on" data-mode="new">没看过的 <span class="n" id="newCount"></span></button>
     <button class="ghost mini view-tab" data-mode="all">全站最新</button>
     <span class="hint" id="viewHint" style="margin:0"></span>
   </div>
@@ -346,9 +346,6 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="stats" id="stats">正在加载书单，请稍候…</div>
 </div>
 <div class="meta-panel" id="metaPanel">
-  <div class="meta-line">
-    <div class="hint" id="coverage"></div>
-  </div>
   <div class="hint" id="status"></div>
   <div class="busy-strip" id="loadingStrip">正在加载书单，请稍候…</div>
   <div class="busy-strip subcat-strip" id="subcatStrip" hidden></div>
@@ -381,7 +378,6 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div id="bookArea">
   <div class="hint ingest-hint">「新」角标表示这本书是最近才被本地收录的（本地记录，与源站更新时间无关）。以上所有时间均非 Z-Library 上架或更新时间。</div>
   <div class="busy-strip window-strip" id="catchupStrip" hidden></div>
-  <div class="hint" id="windowBatchInfo" style="margin:0 0 8px"></div>
   <table><thead><tr><th>状态 / 书名 · 作者</th><th>分类</th><th>格式</th><th>大小</th><th>语言</th><th>年份</th></tr></thead><tbody id="books"><tr class="skeleton"><td colspan="6">正在加载书单…</td></tr></tbody></table>
   <div class="pager"><button class="ghost" id="prev">上一页</button><span id="page"></span><button class="ghost" id="next">下一页</button></div>
   </div>
@@ -500,7 +496,7 @@ function setBusy(on,text){
   const retry=$('retryBtn');
   if(retry){
     retry.disabled=on;
-    retry.textContent=on?'重试中…':'重新抓取全站（会更新新书流）';
+    retry.textContent=on?'重试中…':'重新抓取全站（会更新「没看过的」）';
   }
 }
 function normalizeDraftCats(){
@@ -549,34 +545,14 @@ function renderSelectedCats(){
   $('clearCats').onclick=()=>{state.draftCats.clear();applySearch()};
 }
 
-function renderCoverage(d){
-  const parts=[];
-  if(d.view==='new'){
-    const w=d.window||{};
-    parts.push(`未逛 ${d.total} 本 · ${w.batches||0} 个收录批次`);
-    if(w.total_seen)parts.push(`已逛 ${w.total_seen} 本（书未删，可到全站最新看）`);
-    if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类`);
-  }else if(d.view==='zh'){
-    const m=d.zh||{};
-    parts.push(`中文池 ${d.total} 本，来自 ${m.class_count||d.parent_covered||0} 个大类`);
-    if(m.paging_requests)parts.push(`翻页 ${m.paging_requests} 次请求`);
-    if(m.generated_at)parts.push(`生成于 ${fmtTime(m.generated_at)}（${relTime(m.generated_at)}）`);
-    if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
-  }else{
-    if(d.parent_total)parts.push(`覆盖 ${d.parent_covered}/${d.parent_total} 个一级大类`);
-    parts.push(`可聚合 ${d.total} 本`);
-    if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`);
-  }
-  $('coverage').textContent=parts.join(' · ');
-}
 function updateViewHint(){
   const v=$('viewHint');
   if(state.mode==='new'){
-    v.textContent='新书流＝每次检查后新收录、还没逛完的书；按批次分，可标记已逛（书不删）';
+    v.textContent='';
   }else if(state.mode==='zh'){
-    v.textContent='全站最新 · 只看中文 500：是存量视图，不是今天新上架';
+    v.textContent='全站最新 · 只看中文 500（存量视图）';
   }else{
-    v.textContent='全站最新＝本地全部书的聚合快照，标记已逛不影响这里；「中文 500」是它的快捷筛选';
+    v.textContent='本地全部书，标记已逛不影响这里';
   }
   // The new-books stream is ordered by local batch, not the site add id.
   $('sort').disabled = state.mode==='new';
@@ -1071,7 +1047,7 @@ function applyViewMode(mode){
   state.page=1;state.zhDone=false;state.subcatDone=false;
   updatePickerLabels();
   if(mode==='zh')renderZhStrip({state:'running',total:0,done:0,zh_total:0,requests:0});
-  load(false,mode==='new'?'正在加载新书流…':mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
+  load(false,mode==='new'?'正在加载没看过的…':mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
 }
 $('viewTabs').addEventListener('click',e=>{
   const b=e.target.closest('button[data-mode]');
@@ -1321,21 +1297,18 @@ async function load(force=false,busyText=''){
       $('currentLatency').textContent=(d.selected&&cur&&cur.latency_ms!=null)?cur.latency_ms+'ms':'';
     }
     if(!$('proxy').value)$('proxy').value=d.proxy||'';
-    // v1.3 stats: only the book list currently on screen. Four numbers, no
-    // cumulative library totals, no "未跳转". The 中文 view does NOT repeat
-    // the Chinese count (it IS the Chinese count).
+    // One line only: what is on screen and what the user did with it.
+    // Subcategory progress stays on the 分类 button's tooltip, and batch
+    // notes stay on the batch header -- no repeated prose around the table.
     const covered=d.category_covered||0;
     const head=d.view==='new'
-      ? `新书流 ${d.total} 本（${(d.window&&d.window.batches)||0} 批）`
+      ? `没看过的 ${d.total} 本（${(d.window&&d.window.batches)||0} 批）`
       : d.view==='zh'
         ? `中文 ${d.total} 本（覆盖 ${covered} 类）`
         : `共 ${d.total} 本（覆盖 ${covered} 类） · 中文 ${d.zh_total||0} 本`;
     $('stats').textContent=`${head} · 新收录 ${d.ingested_new_total||0} 本 · 已跳转 ${d.clicked_total} 本`;
     $('newCount').textContent=d.view==='new'?`(${d.total})`:'';
-    $('windowBatchInfo').textContent=d.view==='new'
-      ? `未逛 ${d.total} 本 · ${(d.window&&d.window.batches)||0} 批 · 首次收录那批是站点当前书架，不是今天新上架；不想逐页翻可点批次头「这批不看了」 · 已逛只影响对应批次，书不删`
-      : '';
-    renderCoverage(d);
+    $('catBtn').title=d.subcat_total?`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`:'';
     renderFetched(d);
     renderLinkNotice(d);
     renderAddrTip(d);
@@ -1367,11 +1340,12 @@ async function load(force=false,busyText=''){
         const s=segs.get(String(ts))||{total:0,seen:0,remaining:0};
         const top=lastBatch===null;
         const label=top?'新一轮':'上一轮没逛完';
+        const batchNote=top&&!s.seen?'（首次收录·站点当前书架）':'';
         const markBtn=top
           ? `<button class="ghost mini" data-window="mark" ${filtered?'disabled title="有筛选时禁用：会连带标记未看到的书；请清空筛选或用整批收起"':''}>翻过的页标记已逛</button>`
           : '';
         rowParts.push(`<tr class="batch-row"><td colspan="6"><div class="batch-head">
-          <span><b>${label}</b> · 本地收录于 ${fmtTime(ts)}（${relTime(ts)}） · 共 ${s.total} 本 · 已逛 ${s.seen} 本 · <em>未逛 ${s.remaining} 本</em>${filtered?' <span class="hint">（有筛选，页级标记已禁用）</span>':''}</span>
+          <span><b>${label}</b>${batchNote} · 本地收录于 ${fmtTime(ts)}（${relTime(ts)}） · 共 ${s.total} 本 · 已逛 ${s.seen} 本 · <em>未逛 ${s.remaining} 本</em>${filtered?' <span class="hint">（有筛选，页级标记已禁用）</span>':''}</span>
           <span class="batch-ops"><button class="ghost mini" data-window="dismiss" data-ts="${ts}">这批不看了</button>${markBtn}</span>
         </div></td></tr>`);
         lastBatch=ts;
@@ -1420,7 +1394,7 @@ async function load(force=false,busyText=''){
         +(notes.length?`<div class="note">${notes.map(x=>`<div>${esc(x)}</div>`).join('')}</div>`:'');
       statusHtml=`<div class="errbox"><div class="errhead"><span>${lead}</span>`
         +(n?`<button class="link" id="errToggle" data-n="${n}">${state.errOpen?'收起详情':'展开详情'}（${n}）</button>`:'')
-        +`<button class="mini" id="retryBtn">重新抓取全站（会更新新书流）</button></div>`
+        +`<button class="mini" id="retryBtn">重新抓取全站（会更新「没看过的」）</button></div>`
         +(n?`<div class="errdetail" id="errDetail"${state.errOpen?'':' hidden'}>${detail}</div>`:'')
         +`</div>`;
     }else if(notes.length){
@@ -1450,7 +1424,7 @@ async function load(force=false,busyText=''){
       if(again)again.onclick=()=>{again.disabled=true;again.textContent='正在重试…';startRefresh()};
     }
     if(rf.state==='done'&&rf.new_books>0){
-      $('status').innerHTML+=`<div class="note">本次新收录 ${rf.new_books} 本。首次收录是一个批次的站点当前书架，不是今天新上架；不想逐页翻可以在新书流的批次头点「整批收起」，书不会删。</div>`;
+      $('status').innerHTML+=`<div class="note">本次新收录 ${rf.new_books} 本。首次收录是一个批次的站点当前书架，不是今天新上架；不想逐页翻可以在「没看过的」批次头点「这批不看了」，书不会删。</div>`;
     }
     if(sub.state==='running'&&state.applied.category){
       $('status').innerHTML+='<br><span class="warn">分类信息补全中，按小类筛选的结果可能不完整；完成后自动刷新。</span>';

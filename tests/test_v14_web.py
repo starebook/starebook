@@ -44,7 +44,9 @@ def test_index_ships_new_stream_as_default():
     assert 'id="zhQuick"' in html
     script = _script()
     assert "mode:'new'" in script
-    assert 'id="windowBatchInfo"' in html
+    # The three old stat rows are merged into the single #stats line.
+    assert 'id="windowBatchInfo"' not in html
+    assert 'id="coverage"' not in html
     assert 'id="catchupStrip"' in html
     assert 'id="windowActions"' not in html       # retired
     assert 'rewindBatch' not in html              # retired
@@ -180,7 +182,7 @@ def test_batch_grouping_and_sort_lock_are_present():
         'data-window="mark"', 'data-window="dismiss"',
         "翻过的页标记已逛", "这批不看了", "新一轮", "上一轮没逛完",
         "window.segments", "未逛 ${s.remaining} 本",
-        "首次收录那批是站点当前书架",
+        "首次收录·站点当前书架",
     ):
         assert token in script
 
@@ -387,3 +389,59 @@ def test_detail_cover_falls_back_instead_of_disappearing():
 def test_lightbox_uses_the_src_that_actually_loaded():
     script = _script()
     assert script.count("$('lightboxImg').src=img.src||img.dataset.full") == 3
+
+
+def test_stats_are_one_line_with_no_explanatory_prose():
+    """Coverage / window info used to repeat the same numbers in 3 places."""
+    html = TestClient(web.app).get("/").text
+    script = html.split("<script>", 1)[1]
+    # One render, plus the in-place click counter update on that same line.
+    assert script.count("$('stats').textContent=") == 2
+    assert "未逛 ${d.total} 本" not in script
+    assert "catBtn').title=" in script
+    stats_line = [x for x in script.splitlines() if "$('stats').textContent=" in x][0]
+    assert "已识别" not in stats_line
+    assert "windowBatchInfo" not in stats_line
+
+
+def test_first_check_uses_a_smaller_per_category_depth():
+    from starebook import config
+
+    assert config.DEFAULT_CONFIG["check_page_limit"] == 10
+    assert config.DEFAULT_CONFIG["parent_page_limit"] == 50  # 全站最新 unchanged
+    script = _script()
+
+
+def test_check_new_passes_the_smaller_depth_to_the_parser(monkeypatch):
+    """39 classes x 10 books = ~390 on first check, not 50 x 39 = 1950."""
+    seen_limits = []
+
+    def fake_fetch(url, cfg, force=False, cache_html=True):
+        return "CATEGORIES" if "/categories" in url else "PAGE"
+
+    def fake_tree(html):
+        return [{"id": i, "name": f"C{i}", "children": []} for i in range(1, 40)]
+
+    def fake_parse(html, base, category, limit=30):
+        seen_limits.append(limit)
+        cid = category["id"]
+        base_id = cid * 1000
+        return [{"book_key": f"{cid}-{i}", "title": "t",
+                 "authors": [], "format": "PDF", "language": "English",
+                 "year": 2024, "size": "1 MB", "category": "c",
+                 "category_id": cid, "global_id": base_id + i,
+                 "cover": "", "url": f"{base}/book/{cid}-{i}.html"} for i in range(limit)]
+
+    monkeypatch.setattr(service, "fetch_page", fake_fetch)
+    monkeypatch.setattr(service, "parse_category_tree", fake_tree)
+    monkeypatch.setattr(service, "parse_books", fake_parse)
+    monkeypatch.setattr(service, "library", service.library)
+    monkeypatch.setattr(service.store, "get_cache", lambda *a, **k: None)
+    monkeypatch.setattr(service.store, "set_cache", lambda *a, **k: None)
+
+    cfg = {"selected": "https://a.test", "max_books": 2000, "workers": 2,
+           "cache_minutes": 0, "check_page_limit": 10, "parent_page_limit": 50}
+    result = service.check_new(cfg)
+
+    assert seen_limits and set(seen_limits) == {10}
+    assert result["new_books"] == 390
