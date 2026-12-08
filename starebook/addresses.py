@@ -124,10 +124,9 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
             response = cffi_requests.get(
                 target, impersonate="chrome", timeout=timeout, **proxy_options
             )
-            # Auto-solving the browser challenge is opt-in (default off).
-            # Without it we keep the challenge page so the result honestly
-            # reads "浏览器验证页，需本机复查".
-            if challenge.is_challenge(response.text) and cfg.get("allow_pow", False):
+            # One「检查新书」click must be enough, so the challenge is solved
+            # by default. With allow_pow off we keep the page and say so.
+            if challenge.is_challenge(response.text) and cfg.get("allow_pow", True):
                 unlocked = challenge.unlock(
                     target, proxy=chosen_proxy, timeout=int(timeout) + 10
                 )
@@ -161,7 +160,7 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
             # reason.
             result["note"] = (
                 "站点在线，要求浏览器验证"
-                if cfg.get("allow_pow", False)
+                if cfg.get("allow_pow", True)
                 else "站点在线，要求浏览器验证（读新书需在「网络设置」开启授权）"
             )
         elif status != 200:

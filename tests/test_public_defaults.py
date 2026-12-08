@@ -19,7 +19,7 @@ def test_public_defaults_ship_no_site_addresses():
     assert d["pool"] == []
     assert d["sources"] == []
     assert d["auto_switch"] is False
-    assert d["allow_pow"] is False
+    assert d["allow_pow"] is True
     blob = json.dumps(d, ensure_ascii=False).lower()
     for marker in ("z-lib", "zlibrary", "githubusercontent", "awesome-zlibrary"):
         assert marker not in blob, marker
@@ -54,22 +54,23 @@ def _challenge_session(monkeypatch):
     return solve, fake_session
 
 
-def test_pow_is_not_solved_by_default(monkeypatch):
-    solve, _ = _challenge_session(monkeypatch)
-    assert session.get_unlocked_session("https://a.test", {"timeout": 15}) is None
-    solve.assert_not_called()
-
-
-def test_pow_requires_explicit_opt_in(monkeypatch):
+def test_pow_is_solved_by_default(monkeypatch):
     solve, fake_session = _challenge_session(monkeypatch)
-    got = session.get_unlocked_session(
-        "https://a.test", {"timeout": 15, "allow_pow": True}
-    )
+    got = session.get_unlocked_session("https://a.test", {"timeout": 15})
     assert got is fake_session
     solve.assert_called_once()
 
 
-def test_address_probe_never_autosolves_by_default(monkeypatch):
+def test_pow_can_be_switched_off(monkeypatch):
+    solve, _ = _challenge_session(monkeypatch)
+    got = session.get_unlocked_session(
+        "https://a.test", {"timeout": 15, "allow_pow": False}
+    )
+    assert got is None
+    solve.assert_not_called()
+
+
+def test_address_probe_honours_an_explicit_opt_out(monkeypatch):
     monkeypatch.setattr(
         addresses, "load_config",
         lambda: {"selected": "https://a.test", "allow_pow": False, "timeout": 15},

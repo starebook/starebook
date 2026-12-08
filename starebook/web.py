@@ -326,13 +326,13 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   <div class="view-tabs" id="viewTabs">
     <button class="mini view-tab on" data-mode="new">新书流 <span class="n" id="newCount"></span></button>
     <button class="ghost mini view-tab" data-mode="all">全站最新</button>
-    <button class="ghost mini view-tab" data-mode="zh">中文 500</button>
     <span class="hint" id="viewHint" style="margin:0"></span>
   </div>
   <div class="row">
     <select id="sort"><option value="added">最新添加（站点全局 ID）</option><option value="published">出版时间（同年按最新添加）</option></select>
     <button class="ghost mini" id="formatBtn">格式（全部）</button>
     <button class="ghost mini" id="langBtn">语言（全部）</button>
+    <button class="ghost mini lang-chip" id="zhQuick" title="全站最新里的中文快捷筛选">中文 500</button>
     <button class="ghost mini" id="catBtn">分类（全部）</button>
     <input id="keyword" placeholder="书名 / 作者关键词" size="22">
     <button class="mini" id="searchBtn">搜索</button>
@@ -459,7 +459,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <div class="row" style="margin-top:12px;align-items:flex-start">
       <label class="chk"><input type="checkbox" id="allowPow"> 允许通过站点的浏览器验证（JS / PoW）</label>
     </div>
-    <div class="hint" style="margin:2px 0 0">部分镜像打开前会先做一次浏览器验证，盯书机默认不代为通过，因此读不到书。开启后它会自行完成这一步（只发验证所需的计算，不下载任何书）。请自行确认你有权访问该站点。改完立刻生效。</div>
+    <div class="hint" style="margin:2px 0 0">部分镜像打开前会先做一次浏览器验证，盯书机默认会自行完成这一步（只发验证所需的计算，不下载任何书）。如果不想代为验证，可以关掉。请自行确认你有权访问该站点。改完立刻生效。</div>
     <pre class="diag" id="diagBody" hidden></pre>
   </div>
 </div>
@@ -500,7 +500,7 @@ function setBusy(on,text){
   const retry=$('retryBtn');
   if(retry){
     retry.disabled=on;
-    retry.textContent=on?'重试中…':'重试抓取';
+    retry.textContent=on?'重试中…':'重新抓取全站（会更新新书流）';
   }
 }
 function normalizeDraftCats(){
@@ -554,7 +554,7 @@ function renderCoverage(d){
   if(d.view==='new'){
     const w=d.window||{};
     parts.push(`未逛 ${d.total} 本 · ${w.batches||0} 个收录批次`);
-    if(w.total_seen)parts.push(`已逛 ${w.total_seen} 本（书未删，可到全站最新 / 中文 500 查看）`);
+    if(w.total_seen)parts.push(`已逛 ${w.total_seen} 本（书未删，可到全站最新看）`);
     if(d.subcat_total)parts.push(`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类`);
   }else if(d.view==='zh'){
     const m=d.zh||{};
@@ -572,11 +572,11 @@ function renderCoverage(d){
 function updateViewHint(){
   const v=$('viewHint');
   if(state.mode==='new'){
-    v.textContent='本地收录时间轴 · 按批次分段，翻过的页可标记已逛，剩下的留着下次逛（不删书；已逛不再显示）';
+    v.textContent='新书流＝每次检查后新收录、还没逛完的书；按批次分，可标记已逛（书不删）';
   }else if(state.mode==='zh'){
-    v.textContent='只保留中文 + 繁体字，定向翻页凑满 500 本（存量视图，不是每日新增）';
+    v.textContent='全站最新 · 只看中文 500：是存量视图，不是今天新上架';
   }else{
-    v.textContent='39 个大类各取最新，同一地址最多可聚合约 1900 本（零额外请求）';
+    v.textContent='全站最新＝本地全部书的聚合快照，标记已逛不影响这里；「中文 500」是它的快捷筛选';
   }
   // The new-books stream is ordered by local batch, not the site add id.
   $('sort').disabled = state.mode==='new';
@@ -739,7 +739,7 @@ function renderCatchup(d){
     html=`<span>补漏完成：新增 ${t.new_books||0} 本，共 ${t.requests||0} 页请求、处理 ${t.classes||0} 个大类；更早的未覆盖部分不冒充完整。</span><button class="ghost mini" data-catchup="detail">${state.catchupDetail?'收起明细':'按类明细'}</button><button class="ghost mini" data-catchup="ack">知道了</button>`;
     if(state.catchupDetail)html+=catchupDetailHtml(t);
   }else if(d.view==='new'&&c.needed&&c.extra_requests>0){
-    html=`<span>距上次检查 ${fmtGap(c.gap_hours)}，预计补漏约 ${c.extra_requests} 页请求。${esc(c.message)}</span><button class="ghost mini" data-catchup="start">开始补漏</button>`;
+    html=`<span>距上次检查 ${fmtGap(c.gap_hours)}。${esc(c.message)}</span><button class="ghost mini" data-catchup="start">开始补漏</button>`;
   }
   el.hidden=!html;
   if(html!==state.catchupHtml){el.innerHTML=html;state.catchupHtml=html}
@@ -1044,28 +1044,36 @@ async function pollRefresh(){
   if(await tick())state.refreshTimer=setInterval(tick,1000);
 }
 $('refreshBtn').onclick=startRefresh;
-$('viewTabs').addEventListener('click',e=>{
-  const b=e.target.closest('button[data-mode]');
-  if(!b||b.dataset.mode===state.mode)return;
-  state.mode=b.dataset.mode;
+// 中文 500 is a shortcut inside 全站最新, not a third peer view: the data
+// channel stays `zh`, but the top tab keeps 全站最新 highlighted and the chip
+// in the filter row shows the active subset.
+function applyViewMode(mode){
+  if(mode===state.mode)return;
+  state.mode=mode;
   state.detailOpen.clear();
   document.querySelectorAll('#viewTabs .view-tab').forEach(x=>{
-    const on=x.dataset.mode===state.mode;
+    const on=x.dataset.mode===(mode==='zh'?'all':mode);
     x.classList.toggle('on',on);
     x.classList.toggle('ghost',!on);
   });
+  $('zhQuick').classList.toggle('on',mode==='zh');
   // v1.4: the new-books stream reads the WHOLE library, so language/category
   // filters stay valid there. The two legacy views use narrow pools where a
   // leftover filter would silently return zero books, so only those clear.
-  if(state.mode!=='new'){
+  if(mode!=='new'){
     state.draftLangs.clear();state.draftCats.clear();
     state.applied.language='';state.applied.category='';
   }
   state.page=1;state.zhDone=false;state.subcatDone=false;
   updatePickerLabels();
-  if(state.mode==='zh')renderZhStrip({state:'running',total:0,done:0,zh_total:0,requests:0});
-  load(false,state.mode==='new'?'正在加载新书流…':state.mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
+  if(mode==='zh')renderZhStrip({state:'running',total:0,done:0,zh_total:0,requests:0});
+  load(false,mode==='new'?'正在加载新书流…':mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
+}
+$('viewTabs').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-mode]');
+  if(b)applyViewMode(b.dataset.mode);
 });
+$('zhQuick').onclick=()=>applyViewMode(state.mode==='zh'?'all':'zh');
 // Batch-row operations. Delegated on #books because its innerHTML is rebuilt
 // on every load(). 「翻过的页标记已逛」uses the LAST book on the current page,
 // so it advances each touched batch to exactly that position; 「整批收起」
@@ -1321,7 +1329,7 @@ async function load(force=false,busyText=''){
     $('stats').textContent=`${head} · 新收录 ${d.ingested_new_total||0} 本 · 已跳转 ${d.clicked_total} 本`;
     $('newCount').textContent=d.view==='new'?`(${d.total})`:'';
     $('windowBatchInfo').textContent=d.view==='new'
-      ? `未逛 ${d.total} 本 · ${(d.window&&d.window.batches)||0} 批 · 点书名或封面展开试读书卡（零请求） · 已逛的书不再显示，要看请到全站最新 / 中文 500`
+      ? `未逛 ${d.total} 本 · ${(d.window&&d.window.batches)||0} 批 · 首次收录那批是站点当前书架，不是今天新上架；不想逐页翻可点批次头「这批不看了」 · 已逛只影响对应批次，书不删`
       : '';
     renderCoverage(d);
     renderFetched(d);
@@ -1360,7 +1368,7 @@ async function load(force=false,busyText=''){
           : '';
         rowParts.push(`<tr class="batch-row"><td colspan="6"><div class="batch-head">
           <span><b>${label}</b> · 本地收录于 ${fmtTime(ts)}（${relTime(ts)}） · 共 ${s.total} 本 · 已逛 ${s.seen} 本 · <em>未逛 ${s.remaining} 本</em>${filtered?' <span class="hint">（有筛选，页级标记已禁用）</span>':''}</span>
-          <span class="batch-ops">${markBtn}<button class="ghost mini" data-window="dismiss" data-ts="${ts}">整批收起</button></span>
+          <span class="batch-ops"><button class="ghost mini" data-window="dismiss" data-ts="${ts}">这批不看了</button>${markBtn}</span>
         </div></td></tr>`);
         lastBatch=ts;
       }
@@ -1375,7 +1383,7 @@ async function load(force=false,busyText=''){
     // empty instead of silently rendering zero rows.
     const emptyMsg=d.view==='new'
       ? ((d.errors||[]).length?'本次没有取到书，见上方提示；可点「检查新书」或稍后再试。':`暂无新书，上次抓取 ${d.fetched_at?fmtTime(d.fetched_at):'—'}；点「检查新书」看看有没有新上架。`)
-      : ((d.errors||[]).length?'本次没有取到书，见上方提示；可点「重试抓取」或稍后再试。':'当前筛选条件下没有书。');
+      : ((d.errors||[]).length?'本次没有取到书，见上方提示；可点「重新抓取全站」或稍后再试。':'当前筛选条件下没有书。');
     $('books').innerHTML=rowHtml||`<tr class="skeleton"><td colspan="6">${emptyMsg}</td></tr>`;
     document.querySelectorAll('#books a.book-open').forEach(a=>a.addEventListener('click',e=>{
       e.preventDefault();toggleDetail(a.dataset.uid);
@@ -1408,7 +1416,7 @@ async function load(force=false,busyText=''){
         +(notes.length?`<div class="note">${notes.map(x=>`<div>${esc(x)}</div>`).join('')}</div>`:'');
       statusHtml=`<div class="errbox"><div class="errhead"><span>${lead}</span>`
         +(n?`<button class="link" id="errToggle" data-n="${n}">${state.errOpen?'收起详情':'展开详情'}（${n}）</button>`:'')
-        +`<button class="mini" id="retryBtn">重试抓取</button></div>`
+        +`<button class="mini" id="retryBtn">重新抓取全站（会更新新书流）</button></div>`
         +(n?`<div class="errdetail" id="errDetail"${state.errOpen?'':' hidden'}>${detail}</div>`:'')
         +`</div>`;
     }else if(notes.length){
@@ -1431,15 +1439,14 @@ async function load(force=false,busyText=''){
     const rf=d.refresh||{};
     if(rf.state==='failed'){
       const msg=(rf.errors&&rf.errors[0])||'未知原因';
-      const fix=rf.hint==='challenge'?`<button class="ghost mini" data-enable-pow>允许浏览器验证并重试</button>`:'';
-      $('status').innerHTML+=`<div class="warn">检查新书失败：${esc(msg)}${fix?'<br>'+fix:''}<br>下方仍是上一次成功抓取的结果，可稍后再试。</div>`;
-      const pow=$('status').querySelector('button[data-enable-pow]');
-      if(pow)pow.onclick=async()=>{
-        pow.disabled=true;pow.textContent='已开启，正在重试…';
-        await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({allow_pow:true})});
-        $('allowPow').checked=true;
-        await startRefresh();
-      };
+      // Verification is already automatic; a failed check just needs a retry,
+      // not a second permission click the user has to understand first.
+      $('status').innerHTML+=`<div class="warn">检查新书失败：${esc(msg)}<br>下方仍是上一次成功抓取的结果。<button class="ghost mini" data-retry-refresh>重试检查</button></div>`;
+      const again=$('status').querySelector('button[data-retry-refresh]');
+      if(again)again.onclick=()=>{again.disabled=true;again.textContent='正在重试…';startRefresh()};
+    }
+    if(rf.state==='done'&&rf.new_books>0){
+      $('status').innerHTML+=`<div class="note">本次新收录 ${rf.new_books} 本。首次收录是一个批次的站点当前书架，不是今天新上架；不想逐页翻可以在新书流的批次头点「整批收起」，书不会删。</div>`;
     }
     if(sub.state==='running'&&state.applied.category){
       $('status').innerHTML+='<br><span class="warn">分类信息补全中，按小类筛选的结果可能不完整；完成后自动刷新。</span>';
@@ -1850,7 +1857,7 @@ def read_settings() -> dict:
     cfg = load_config()
     return {
         "proxy": cfg.get("proxy", ""),
-        "allow_pow": bool(cfg.get("allow_pow", False)),
+        "allow_pow": bool(cfg.get("allow_pow", True)),
     }
 
 
@@ -1867,7 +1874,7 @@ def update_config(payload: ProxyPayload) -> dict:
         from . import session as shared_session
         shared_session.invalidate()
     save_config(cfg)
-    return {"ok": True, "allow_pow": bool(cfg.get("allow_pow", False))}
+    return {"ok": True, "allow_pow": bool(cfg.get("allow_pow", True))}
 
 
 @app.post("/api/discover")

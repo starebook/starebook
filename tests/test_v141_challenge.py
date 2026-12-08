@@ -62,7 +62,7 @@ def test_check_new_offers_the_permission_instead_of_a_dead_end(monkeypatch):
     assert result["ok"] is False
     assert result["hint"] == "challenge"
     message = result["errors"][0]
-    assert "网络设置" in message
+    assert "自动通过" in message
     assert "RuntimeError" not in message
 
 
@@ -95,9 +95,9 @@ def test_saving_the_proxy_does_not_wipe_the_permission(client):
     assert client.get("/api/settings").json()["allow_pow"] is True
 
 
-def test_the_switch_is_off_by_default(client):
-    """Opting in is an explicit click, so the default must stay off."""
-    assert client.get("/api/settings").json()["allow_pow"] is False
+def test_the_switch_is_on_by_default(client):
+    """One「检查新书」click must be enough, so verification is automatic."""
+    assert client.get("/api/settings").json()["allow_pow"] is True
 
 
 def test_settings_dialog_ships_the_switch_and_the_retry_button(client):
@@ -105,9 +105,9 @@ def test_settings_dialog_ships_the_switch_and_the_retry_button(client):
     assert 'id="allowPow"' in html
     script = html.split("<script>", 1)[1]
     assert "允许通过站点的浏览器验证" in html
-    # One click from the failure notice: read the hint, enable, retry.
-    assert "data-enable-pow" in script
-    assert "hint==='challenge'" in script
+    # One click from the failure notice: just retry, no second permission.
+    assert "data-retry-refresh" in script
+    assert "rf.state==='done'" in script
     # The dialog must show stored values rather than an empty box.
     assert "/api/settings" in script
 
@@ -128,5 +128,29 @@ def test_the_failure_notice_is_rendered_from_the_view_payload(client):
 
     script = client.get("/").text.split("<script>", 1)[1]
     block = script.split("const rf=d.refresh||{}", 1)[1].split("if(sub.state", 1)[0]
-    assert "rf.hint==='challenge'" in block
-    assert "data-enable-pow" in block
+    assert "rf.state==='failed'" in block
+    assert "data-retry-refresh" in block
+
+
+def test_one_click_check_no_longer_needs_a_permission_click(client):
+    """A failed verify offers a plain retry; no second concept to learn."""
+    html = client.get("/").text
+    script = html.split("<script>", 1)[1]
+    assert "data-enable-pow" not in script
+    assert "data-retry-refresh" in script
+    assert "默认不代为通过" not in html
+
+
+def test_a_successful_check_says_how_many_books_were_added(client):
+    script = client.get("/").text.split("<script>", 1)[1]
+    assert "本次新收录 ${rf.new_books} 本" in script
+    assert "不是今天新上架" in script
+
+
+def test_catchup_message_is_a_plain_promise_not_an_estimator():
+    from starebook import window
+
+    msg = window.plan_catchup({"selected": ""})["message"]
+    assert msg == "本次会补回之前没翻到的书，遇到已知书就停。"
+    for jargon in ("冷启动", "先验", "样本", "中位"):
+        assert jargon not in msg

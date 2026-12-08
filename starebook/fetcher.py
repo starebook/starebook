@@ -21,13 +21,12 @@ HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
-# Public release: auto-solving a site's browser challenge is opt-in. When it
-# is disabled, fail with an actionable message instead of a confusing
-# "PoW failed" (nothing was attempted).
+# A browser check is now answered automatically as part of one「检查新书」click.
+# If we still land here the solve itself failed (site changed its check, or the
+# cookie expired), so say that plainly instead of exposing "PoW failed".
 CHALLENGE_HINT = (
-    "这个地址要求浏览器验证（JS / PoW 挑战），盯书机默认不代为求解，所以读不到内容。"
-    "可在「网络设置」里勾选「允许通过浏览器验证」后重试；"
-    "换一个不需要验证的地址也可以。"
+    "这个地址要求浏览器验证，盯书机已尝试自动通过但没能成功，暂时读不到内容。"
+    "可以稍后重试，或换一个不需要验证的地址。"
 )
 
 # The mirror answers HTTP 200 with a short plain-text body when it throttles:
@@ -48,9 +47,8 @@ class RateLimited(RuntimeError):
 class ChallengeRequired(RuntimeError):
     """The site wants a browser (JS / PoW) check that we did not attempt.
 
-    A dedicated type, not a bare RuntimeError: the caller has to react
-    differently (offer to enable ``allow_pow``) than it would to a network
-    failure, and the message alone is for humans.
+    A dedicated type, not a bare RuntimeError: the caller can tell a failed
+    browser check from a network failure, and the message alone is for humans.
     """
 
     def __init__(self, message: str = CHALLENGE_HINT) -> None:

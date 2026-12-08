@@ -45,11 +45,11 @@ DEFAULT_CONFIG = {
     "pool": [],
     "sources": [],
     "auto_switch": False,
-    # Anubis proof-of-work auto-solving is opt-in. Off by default: the user
-    # decides whether to answer a site's browser challenge, and the project
-    # does not ship a turnkey challenge bypass. Set true in config.json to
-    # restore the legacy behaviour.
-    "allow_pow": False,
+    # Some mirrors put an Anubis JS/PoW check in front of their pages. Solving
+    # it locally is part of a normal check now: one click of 「检查新书」 must
+    # be enough, so no second confirmation is required. Users who do not want
+    # the app to answer a site's challenge can set false in config.json.
+    "allow_pow": True,
     "proxy": "",
     "use_env_proxy": False,
     "timeout": 15,

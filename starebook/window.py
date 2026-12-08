@@ -462,12 +462,9 @@ def plan_catchup(cfg: dict, category_ids: list[int] | None = None,
             "active": is_active,
         }
 
-    if cold_start:
-        message = (f"尚无更新频次样本，暂按中位类 {d_ref} 页均分（冷启动先验）；"
-                   f"积累几次「检查新书」后将按实测频次自动分配。")
-    else:
-        message = (f"活跃大类 {len(active)}/{len(cids)} 个，中位频次对应基准 {d_ref} 页；"
-                   f"按各类更新频次分配，快类更深、慢类更浅。")
+    # The page maths above stays adaptive, but users do not need to see the
+    # estimator. Say what the job does, not how the budget was computed.
+    message = "本次会补回之前没翻到的书，遇到已知书就停。"
 
     return {
         "needed": bool(last > 0 and gap_h > 0 and extra_budget > 0),

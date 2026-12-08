@@ -37,9 +37,11 @@ def test_index_ships_new_stream_as_default():
     html = client.get("/").text
     assert 'data-mode="new"' in html
     assert re.search(r'class="mini view-tab on" data-mode="new"', html)
-    # The other two views remain as unselected tabs.
+    # Only two peer tabs. 中文 500 is a shortcut inside 全站最新, so it lives
+    # in the filter row instead of pretending to be a third equal view.
     assert 'class="ghost mini view-tab" data-mode="all"' in html
-    assert 'class="ghost mini view-tab" data-mode="zh"' in html
+    assert 'data-mode="zh"' not in html
+    assert 'id="zhQuick"' in html
     script = _script()
     assert "mode:'new'" in script
     assert 'id="windowBatchInfo"' in html
@@ -114,7 +116,8 @@ def test_catchup_is_show_then_explicitly_started():
     script = _script()
     assert 'data-catchup="start"' in script
     assert "/api/catchup/start" in script
-    assert "预计补漏约" in script
+    assert "距上次检查 ${fmtGap(c.gap_hours)}" in script
+    assert "预计补漏约" not in script
     assert "renderCatchup(d)" in script
     # No automatic start on page load.
     assert not re.search(r"load\(\);\s*api\('/api/catchup/start'", script)
@@ -175,8 +178,9 @@ def test_batch_grouping_and_sort_lock_are_present():
     assert "$('sort').disabled = state.mode==='new'" in script
     for token in (
         'data-window="mark"', 'data-window="dismiss"',
-        "翻过的页标记已逛", "整批收起", "新一轮", "上一轮没逛完",
+        "翻过的页标记已逛", "这批不看了", "新一轮", "上一轮没逛完",
         "window.segments", "未逛 ${s.remaining} 本",
+        "首次收录那批是站点当前书架",
     ):
         assert token in script
 
