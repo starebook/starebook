@@ -214,6 +214,7 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
 .refresh-btn:hover{background:#fffbeb}
 .badge{font-size:12px;padding:2px 9px;border-radius:12px;background:#f1f5f9;color:var(--muted)}
 .badge.ok{background:#dcfce7;color:var(--green)}.badge.bad{background:#fee2e2;color:var(--red)}.badge.busy{background:#dbeafe;color:var(--blue)}
+.badge.warn{background:#fef3c7;color:var(--amber)}
 .modal{position:fixed;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;z-index:20;padding:20px}
 .modal[hidden]{display:none}
 .modal-box{background:#fff;border-radius:12px;width:min(860px,96vw);max-height:84vh;overflow:auto;padding:16px 20px;box-shadow:0 16px 48px rgba(0,0,0,.22)}
@@ -226,6 +227,12 @@ a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
    page section becomes unreachable no matter how the user scrolls. */
 .switch-body{overflow:auto;padding:4px 18px 14px;flex:1;min-height:0;max-height:calc(84vh - 104px)}
 .switch-status{flex:none;padding:7px 18px;color:var(--muted);font-size:12px;border-bottom:1px solid #f1f3f5}
+/* The add area is one block with two ways in, so "how do I add" has a single
+   answer instead of two sections competing with the pool list. */
+.add-block{border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:0 0 8px;background:#fcfdff}
+.add-line{display:flex;gap:8px;align-items:baseline;margin-bottom:6px;flex-wrap:wrap}
+.add-line b{font-weight:600;font-size:13px}
+.add-line .hint{margin:0;font-size:11px}
 pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:12px;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:55vh;overflow:auto}
 .addr{display:flex;flex-wrap:wrap;gap:9px;align-items:center;padding:8px 0;border-bottom:1px solid #f1f3f5}
 .addr:last-child{border-bottom:0}.addr .url{font-family:ui-monospace,Menlo,monospace;font-size:12px;flex:1;min-width:220px;word-break:break-all}
@@ -296,7 +303,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 </style></head><body>
 <header><h1>StareBook</h1><small>零登录 · 只跳源站 · 不消耗下载额度</small><button class="ghost mini" id="settingsBtn" style="margin-left:auto">网络设置</button></header>
 <main>
-<div class="panel">
+<div class="panel" id="addrPanel">
   <div class="row">
     <span class="hint" style="margin:0">当前地址（点击书名会跳到这个域名）</span>
     <a class="current-url" id="currentUrl" href="__SELECTED_HREF__" target="_blank" rel="noopener">__SELECTED_TEXT__</a>
@@ -351,7 +358,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
         <b>我有站点地址</b>
         <div class="hint" style="margin:2px 0 0">一行一个，支持一次添加多个。</div>
         <textarea id="obUrls" rows="3" placeholder="https://..."></textarea>
-        <button class="mini" id="obSaveAddr">保存并检查</button>
+        <button class="mini" id="obSaveAddr">添加</button>
         <div class="addr-msg" id="obAddrMsg"></div>
       </div>
       <div class="onboard-card">
@@ -391,21 +398,28 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
       <div class="hint" id="addrSummary" style="margin:0 0 4px"></div>
       <h3 class="sec">地址池 <span class="hint" id="poolCount"></span></h3>
       <div id="poolList"></div>
-      <h3 class="sec">手动地址 <span class="hint">删除只会移除「手动」归属；列表页里的同一地址仍然保留</span></h3>
-      <div class="addr-form">
-        <textarea id="manualInput" rows="3" placeholder="一行一个，例如 https://example.com"></textarea>
-        <button class="mini" id="manualAdd">添加</button>
+
+      <h3 class="sec">添加地址</h3>
+      <div class="add-block">
+        <div class="add-line"><b>站点地址</b><span class="hint">一行一个；添加后不自动检查，需要时点上面的「检查连通性」</span></div>
+        <div class="addr-form">
+          <textarea id="manualInput" rows="2" placeholder="https://example.com"></textarea>
+          <button class="mini" id="manualAdd">添加</button>
+        </div>
+        <div class="addr-msg" id="manualMsg"></div>
       </div>
-      <div class="addr-msg" id="manualMsg"></div>
-      <div id="manualList"></div>
-      <h3 class="sec">地址列表页 <span class="hint">第三方维护的页面，盯书机只读取其中的地址</span></h3>
-      <div class="addr-form">
-        <textarea id="sourceInput" rows="3" placeholder="一行一个，例如 https://.../README.md"></textarea>
-        <button class="mini" id="sourceAdd">添加并更新</button>
+      <div class="add-block">
+        <div class="add-line"><b>地址列表页</b><span class="hint">从页面里提取站点地址；列表页由第三方维护，盯书机只读取其中的地址</span></div>
+        <div class="addr-form">
+          <textarea id="sourceInput" rows="2" placeholder="https://.../README.md"></textarea>
+          <button class="mini" id="sourceAdd">添加并更新</button>
+        </div>
+        <div class="addr-msg" id="sourceMsg"></div>
       </div>
-      <div class="addr-msg" id="sourceMsg"></div>
+      <p class="hint" style="margin:2px 0 0">不知道去哪找列表页？见 <a href="__DOC_URL__" target="_blank" rel="noopener">参考地址列表</a>（手动复制，不会自动请求）。</p>
+
+      <h3 class="sec">已添加的地址列表页</h3>
       <div id="sourceList"></div>
-      <p class="hint">不知道去哪找列表页？见 <a href="__DOC_URL__" target="_blank" rel="noopener">参考地址列表</a>（手动复制，不会自动请求）。</p>
     </div>
   </div>
 </div>
@@ -1093,7 +1107,11 @@ function abOrigin(d,o){
 function fmtWhen(ts){return ts?new Date(ts*1000).toLocaleString('zh-CN',{hour12:false}):'从未更新'}
 function probeState(p){
   if(!p)return {text:'未检测',cls:'badge'};
-  return p.ok?{text:'正常',cls:'ok'}:{text:(p.note||'失败'),cls:'bad'};
+  if(p.ok)return {text:'正常',cls:'ok'};
+  // Reachable, but the site wants a browser check. Amber, not red: the address
+  // is usable (a book link lands in the browser, which passes the check).
+  if(p.challenge)return {text:'需浏览器验证',cls:'warn'};
+  return {text:(p.note||'失败'),cls:'bad'};
 }
 function setMsg(id,text,bad){
   const el=$(id);if(!el)return;
@@ -1138,7 +1156,7 @@ function renderAddressBook(d){
   const rank=row=>{
     if(row.url===cur)return 0;
     if(!row.probe)return 2;
-    return row.probe.ok?1:3;
+    return (row.probe.ok||row.probe.challenge)?1:3;
   };
   const merged=[...(ab.merged||[])].sort((a,b)=>rank(a)-rank(b));
   $('poolList').innerHTML=merged.length?merged.map(row=>{
@@ -1152,20 +1170,16 @@ function renderAddressBook(d){
       <span class="${pending?'badge busy':st.cls}">${esc(pending?'检查中…':st.text)}</span>
       <span class="hint" style="margin:0">${p&&p.latency_ms!=null?p.latency_ms+'ms':''}</span>
       <button class="ghost mini" data-go="${esc(row.url)}" ${isCur?'disabled':''}>切换到该地址</button>
+      <button class="ghost mini" data-del-url="${esc(row.url)}">删除</button>
     </div>`;
-  }).join(''):'<div class="hint">地址池为空。先添加一个站点地址，或添加地址列表页。</div>';
-
-  const manual=ab.manual||[];
-  $('manualList').innerHTML=manual.length?manual.map(m=>`<div class="addr">
-      <span class="url">${esc(m.url)}</span>
-      ${m.deleted?'<span class="origin deleted">来自已删除列表页</span>':''}
-      <span class="hint" style="margin:0">${m.probe?(m.probe.ok?'正常':'不可用'):'未检测'}</span>
-      <button class="ghost mini" data-del-manual="${esc(m.url)}">删除</button>
-    </div>`).join(''):'<div class="hint">还没有手动地址。</div>';
+  }).join(''):'<div class="hint">地址池为空。在上面「添加地址」里填一个站点地址，或添加地址列表页。</div>';
 
   const srcs=ab.sources||[];
   $('sourceList').innerHTML=srcs.length?srcs.map(s=>{
-    const never=(s.last_ok===null||s.last_ok===undefined);
+    // "never updated" must key off the timestamp, not last_ok: a page that was
+    // written without a check can carry last_ok=false and would otherwise read
+    // "更新失败 · 上次更新 从未更新" at the same time.
+    const never=!s.last_checked_at;
     const st=never?{text:'从未更新',cls:'badge'}:(s.last_ok?{text:'更新正常',cls:'ok'}:{text:'更新失败',cls:'bad'});
     return `<div class="src-row" data-sid="${esc(s.id)}">
       <div class="src-head"><b>${esc(s.title||'列表页')}</b><span class="url">${esc(s.url)}</span>
@@ -1180,12 +1194,28 @@ function renderAddressBook(d){
   }).join(''):'<div class="hint">还没有添加地址列表页。添加后可以从公开列表更新地址池。</div>';
 
   $('poolList').querySelectorAll('button[data-go]').forEach(b=>b.onclick=()=>switchTo(b.dataset.go,b));
-  $('manualList').querySelectorAll('button[data-del-manual]').forEach(b=>b.onclick=async()=>{
-    if(!confirm(`删除手动地址 ${b.dataset.delManual}？\n如果它同时来自某个列表页，仍会保留在地址池中。`))return;
+  $('poolList').querySelectorAll('button[data-del-url]').forEach(b=>b.onclick=async()=>{
+    const url=b.dataset.delUrl;
+    const row=(state.view&&state.view.address_book&&state.view.address_book.merged||[]).find(m=>m.url===url);
+    const fromSource=!!(row&&(row.origins||[]).some(o=>o!=='manual'&&o!=='deleted'));
+    // Say what will happen, not just "are you sure": a list page still listing
+    // this address will bring it back on the next update, and that must not
+    // look like the delete silently failed.
+    const tail=fromSource?'\n\n注意：仍有列表页列出该地址，下次更新该列表页时它会被重新加入。':'';
+    if(!confirm(`从地址池删除 ${url}？${tail}`))return;
     b.disabled=true;
-    const r=await api('/api/address/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:b.dataset.delManual})});
-    if(r&&r.ok)setMsg('manualMsg',r.still_in_pool?'已移除手动地址；列表页仍提供该地址':'已删除该地址');
-    else setMsg('manualMsg',(r&&r.error)||'删除失败',true);
+    const r=await api('/api/address/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
+    if(!(r&&r.ok)){alert((r&&r.error)||'删除失败');return}
+    // Keep the statement visible after the dialog redraws: a row that comes
+    // back on the next update must not look like the delete was ignored.
+    // Phrased as "if the page still lists it" -- we cannot know what the page
+    // holds until the next fetch, only that some list page used to give it.
+    const flash=$('allCheckStatus');
+    if(flash){
+      flash.textContent=(r.from_sources&&r.from_sources.length)
+        ? `已删除 ${url}。下次更新相关列表页时，若页面仍列出该地址，它会重新加入。`
+        : `已删除 ${url}。`;
+    }
     await reloadAll();
   });
   $('sourceList').querySelectorAll('button[data-src-update]').forEach(b=>b.onclick=async()=>{
@@ -1231,7 +1261,7 @@ function renderAddrTip(d){
   const ab=(d&&d.address_book)||{};
   const el=$('addrTip');
   const sel=ab.selected||'';
-  const selOk=((ab.merged)||[]).some(m=>m.url===sel&&m.probe&&m.probe.ok);
+  const selOk=((ab.merged)||[]).some(m=>m.url===sel&&m.probe&&(m.probe.ok||m.probe.challenge));
   // A check is running: "尚未检查" would contradict the spinner right above.
   if(state.currentTask&&ab.state==='UNKNOWN'){
     el.textContent='正在检查连通性…';
@@ -1262,6 +1292,10 @@ function renderOnboard(d){
   // Filters over an empty list are just something else to read; the first-run
   // card is the only thing worth attention.
   $('filterPanel').hidden=on;
+  // The card already owns "add an address". Keeping the address row visible
+  // would offer two more entrances (切换地址 / 检查当前网址) to an action the
+  // card performs, and both point at an address that does not exist yet.
+  $('addrPanel').hidden=on;
   $('metaPanel').hidden=on;
 }
 async function reloadAll(){
@@ -1525,25 +1559,22 @@ $('sourceAdd').onclick=async()=>{
 $('obSaveAddr').onclick=async()=>{
   const urls=$('obUrls').value.split('\n').map(s=>s.trim()).filter(Boolean);
   if(!urls.length){setMsg('obAddrMsg','请先粘贴至少一个地址',true);return}
-  const b=$('obSaveAddr');b.disabled=true;b.textContent='保存中…';
+  const b=$('obSaveAddr');b.disabled=true;b.textContent='添加中…';
   try{
     const r=await api('/api/address',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({urls})});
-    if(!r.ok){setMsg('obAddrMsg',r.error||'保存失败',true);return}
+    if(!r.ok){setMsg('obAddrMsg',r.error||'添加失败',true);return}
     let msg=`已添加 ${r.added.length} 个`;
     if(r.duplicates.length)msg+=`，重复 ${r.duplicates.length} 个`;
     if(r.invalid.length)msg+=`，无效 ${r.invalid.length} 个：${r.invalid.join('、')}`;
     setMsg('obAddrMsg',msg,!!r.invalid.length);
     if(!r.added.length)return;
-    // Stay on this card while the probe runs (the message above is the only
-    // feedback the user has), then let the finishing poll swap in the list.
-    setMsg('obAddrMsg',msg+'；正在检查连通性…',!!r.invalid.length);
-    b.textContent='检查中…';
-    const id=await startCheck(r.added,'current');
-    state.currentTask=id;
-    await pollTask(id,'current');
+    // Adding never probes: a check costs a request per address, and re-running
+    // one the user just ran wastes time. The list marks them 未检测 and the
+    // address row offers 「检查连通性」 when they actually want it.
+    await reloadAll();
   }finally{
-    b.disabled=!!state.currentTask;
-    b.textContent=state.currentTask?'检查中…':'保存并检查';
+    b.disabled=false;
+    b.textContent='添加';
   }
 };
 $('obSaveSources').onclick=async()=>{
@@ -1645,8 +1676,17 @@ def _ensure_selected(cfg: dict) -> None:
     if cfg.get("selected"):
         return
     urls = addrbook.merged_urls(cfg)
-    if urls:
-        cfg["selected"] = urls[0]
+    if not urls:
+        return
+    # Prefer something already known to work. The common way to get here is
+    # deleting the active address, and re-pointing at whatever happens to be
+    # first in the list can land on a dead mirror the user just removed.
+    probes = {p["url"]: p for p in store.list_probes()}
+    usable = [
+        url for url in urls
+        if (probes.get(url) or {}).get("ok") or (probes.get(url) or {}).get("challenge")
+    ]
+    cfg["selected"] = (usable or urls)[0]
 
 
 
@@ -1860,6 +1900,30 @@ def add_address(payload: AddressPayload) -> dict:
 
 @app.post("/api/address/remove")
 def remove_address(payload: UrlPayload) -> dict:
+    """Delete an address from the pool, whichever origin provided it.
+
+    The button lives on a pool row, so "delete" must mean the row disappears --
+    keeping a list-page claim alive would make the row come back on the next
+    update and the delete look broken. ``/api/address/remove-manual`` keeps the
+    narrower "drop only my manual claim" semantics for callers that want it.
+    """
+    cfg = load_config()
+    try:
+        outcome = addrbook.remove_address(cfg, payload.url)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    if outcome.get("ok"):
+        # Clear a dangling selection first, then give the pool a current
+        # address again: deleting the active row must not leave the page
+        # pointing at nothing while other addresses remain.
+        _repair_selected(cfg)
+        _ensure_selected(cfg)
+        save_config(cfg)
+    return outcome
+
+
+@app.post("/api/address/remove-manual")
+def remove_manual_address(payload: UrlPayload) -> dict:
     cfg = load_config()
     try:
         outcome = addrbook.remove_manual(cfg, payload.url)

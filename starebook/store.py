@@ -61,6 +61,13 @@ def init_db() -> None:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(probe_cache)")}
         if "note" not in columns:
             conn.execute("ALTER TABLE probe_cache ADD COLUMN note TEXT")
+        # v1.4.1: a browser-check page is reachable but not "ok". Storing the
+        # flag keeps that distinction out of the note text, so rewording the
+        # message cannot silently downgrade the address to "broken".
+        if "challenge" not in columns:
+            conn.execute(
+                "ALTER TABLE probe_cache ADD COLUMN challenge INTEGER NOT NULL DEFAULT 0"
+            )
 
 
 def mark_clicked(book_key: str) -> None:
@@ -154,8 +161,9 @@ def save_probes(results: list[dict]) -> None:
     with connect() as conn:
         for r in results:
             conn.execute(
-                "INSERT OR REPLACE INTO probe_cache(url, ok, status, latency_ms, note, checked_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO probe_cache"
+                "(url, ok, status, latency_ms, note, checked_at, challenge) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     r["url"],
                     1 if r["ok"] else 0,
@@ -163,6 +171,7 @@ def save_probes(results: list[dict]) -> None:
                     r.get("latency_ms"),
                     r.get("note", ""),
                     now,
+                    1 if r.get("challenge") else 0,
                 ),
             )
 

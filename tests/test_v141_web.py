@@ -153,7 +153,12 @@ def test_deleting_a_list_page_keeps_its_addresses(client, monkeypatch):
     assert all(row["origins"] == ["deleted"] for row in book["merged"])
 
 
-def test_removing_a_manual_address_that_a_list_page_also_gives(client, monkeypatch):
+def test_removing_an_address_drops_every_origin(client, monkeypatch):
+    """The pool row has one delete button, so it must remove the row.
+
+    Keeping a list-page claim behind would make the row reappear on the next
+    update and the delete look broken.
+    """
     monkeypatch.setattr(
         addresses, "fetch_list",
         lambda url, cfg=None: {"ok": True, "addresses": ["https://a.test"], "error": ""},
@@ -163,6 +168,27 @@ def test_removing_a_manual_address_that_a_list_page_also_gives(client, monkeypat
     client.post(f"/api/sources/{sid}/update")
 
     outcome = client.post("/api/address/remove", json={"url": "https://a.test"}).json()
+    assert outcome["ok"] is True
+    assert outcome["from_pool"] is True
+    assert outcome["from_sources"] == [sid]
+    rows = {row["url"]: row for row in _book(client)["merged"]}
+    assert "https://a.test" not in rows
+    # The list page keeps working; it simply has one address fewer until the
+    # next update, which will add it back -- by design.
+    sources = {s["id"]: s for s in _book(client)["sources"]}
+    assert sources[sid]["address_count"] == 0
+
+
+def test_removing_only_the_manual_claim_keeps_the_list_page_origin(client, monkeypatch):
+    monkeypatch.setattr(
+        addresses, "fetch_list",
+        lambda url, cfg=None: {"ok": True, "addresses": ["https://a.test"], "error": ""},
+    )
+    client.post("/api/address", json={"url": "https://a.test"})
+    sid = client.post("/api/sources", json={"urls": ["https://lists.test/x"]}).json()["added"][0]["id"]
+    client.post(f"/api/sources/{sid}/update")
+
+    outcome = client.post("/api/address/remove-manual", json={"url": "https://a.test"}).json()
     assert outcome == {"ok": True, "removed": True, "still_in_pool": True}
     rows = {row["url"]: row for row in _book(client)["merged"]}
     assert rows["https://a.test"]["origins"] == [sid]
@@ -215,3 +241,50 @@ def test_v2_config_is_migrated_to_v3_on_first_load(client, cfg_path):
     # The old flat source turned into an object; nothing was dropped.
     assert isinstance(written["sources"][0], dict)
     assert [row["url"] for row in written["pool"]] == ["https://a.test", "https://b.test"]
+
+
+def test_onboarding_hides_the_address_row(client):
+    """One entrance per action: the card owns "add", so the row is not shown."""
+    html = client.get("/").text
+    assert 'id="addrPanel"' in html
+    script = html.split("<script>", 1)[1]
+    assert "$('addrPanel').hidden=on" in script
+
+
+def test_pool_rows_offer_delete_and_the_duplicate_manual_list_is_gone(client):
+    client.post("/api/address", json={"urls": ["https://a.test"]})
+    html = client.get("/").text
+    script = html.split("<script>", 1)[1]
+    assert "data-del-url=" in script
+    # The manual list duplicated exactly what the pool already showed.
+    assert "manualList" not in script
+    assert "data-del-manual" not in script
+
+
+def test_adding_never_starts_a_probe(client):
+    """Add is a write, not a check: probing here duplicated a later manual run."""
+    html = client.get("/").text
+    script = html.split("<script>", 1)[1]
+    block = script.split("$('obSaveAddr').onclick", 1)[1].split("$('obSaveSources')", 1)[0]
+    assert "startCheck" not in block
+    assert "reloadAll()" in block
+
+
+def test_deleting_the_active_address_prefers_a_usable_one(client):
+    """Re-pointing at whatever is first can land on a dead mirror."""
+    client.post("/api/address", json={"urls": ["https://a.test", "https://b.test"]})
+    store.save_probes([
+        {"url": "https://a.test", "ok": True, "latency_ms": 30, "note": "正常"},
+        {"url": "https://b.test", "ok": False, "latency_ms": 900, "note": "连接超时"},
+    ])
+    assert _book(client)["selected"] == "https://a.test"
+
+    client.post("/api/address/remove", json={"url": "https://a.test"})
+    # Only b.test is left, so it wins by default -- but the healthy one is
+    # preferred whenever there is a choice.
+    assert _book(client)["selected"] == "https://b.test"
+
+    client.post("/api/address", json={"urls": ["https://c.test"]})
+    store.save_probes([{"url": "https://c.test", "ok": True, "latency_ms": 20, "note": "正常"}])
+    client.post("/api/address/remove", json={"url": "https://b.test"})
+    assert _book(client)["selected"] == "https://c.test"

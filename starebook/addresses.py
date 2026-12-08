@@ -70,6 +70,25 @@ def describe_exception(exc: Exception) -> str:
     return f"连接异常（{name}）"
 
 
+def _status_note(status: int) -> str:
+    """Explain the status codes a mirror actually returns.
+
+    A bare "HTTP 503" reads as "the address is wrong" to a first-time user,
+    while the code usually means the opposite: the host is up and throttling.
+    """
+    if status in (502, 504):
+        return f"HTTP {status}（镜像后端异常，可稍后重试）"
+    if status in (503, 429):
+        return f"HTTP {status}（限流或维护中，可稍后重试）"
+    if status in (401, 403):
+        return f"HTTP {status}（需要登录或被拒绝）"
+    if status == 404:
+        return "HTTP 404（页面不存在）"
+    if 500 <= status < 600:
+        return f"HTTP {status}（站点服务端错误）"
+    return f"HTTP {status}"
+
+
 def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> dict:
     """Check a mirror using only public static pages.
 
@@ -86,7 +105,8 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
     proxy_options = {"proxy": chosen_proxy} if chosen_proxy else {}
     target = url + "/"
     started = time.perf_counter()
-    result = {"url": url, "ok": False, "status": None, "latency_ms": None, "note": ""}
+    result = {"url": url, "ok": False, "status": None, "latency_ms": None,
+              "note": "", "challenge": False}
     try:
         if cffi_requests is not None:
             response = cffi_requests.get(
@@ -115,10 +135,16 @@ def probe(url: str, timeout: float | None = None, proxy: str | None = None) -> d
         result["status"] = status
         result["latency_ms"] = int((time.perf_counter() - started) * 1000)
         lowered = text.lower()
-        if status != 200:
-            result["note"] = f"HTTP {status}"
-        elif any(marker in lowered for marker in CHALLENGE_MARKERS):
-            result["note"] = "浏览器验证页，需本机复查"
+        # Challenge pages answer 503/403, so testing the status code first would
+        # report "HTTP 503 -- broken" for a site that a browser opens fine.
+        # A challenge page is proof the site answered: it is not a dead mirror.
+        if challenge.is_challenge(text) or any(
+            marker in lowered for marker in CHALLENGE_MARKERS
+        ):
+            result["challenge"] = True
+            result["note"] = "浏览器验证页（站点在线，盯书机暂不代过）"
+        elif status != 200:
+            result["note"] = _status_note(status)
         elif not any(marker.lower() in lowered for marker in MARKERS):
             result["note"] = "页面内容不像 Z-Library"
         elif "/category/" not in text and "categories" not in lowered:

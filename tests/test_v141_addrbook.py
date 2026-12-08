@@ -242,4 +242,21 @@ def test_states_cover_empty_unknown_dead_single_and_multiple():
     ])
     assert both["state"] == addrbook.STATE_MULTI_AVAILABLE
     # Probe rows are whitelisted, never passed through wholesale.
-    assert set(both["merged"][0]["probe"]) == {"ok", "latency_ms", "checked_at", "note"}
+    assert set(both["merged"][0]["probe"]) == {
+        "ok", "latency_ms", "checked_at", "note", "challenge",
+    }
+
+
+def test_challenge_page_counts_as_usable_but_is_labelled():
+    """A browser-check page is reachable: click a book and the browser passes it.
+
+    Counting it as dead would tell the user their only address is broken while
+    their browser opens the same site.
+    """
+    cfg = _cfg(pool=[{"url": "https://a.test", "note": "手动添加"}])
+    probes = [{"url": "https://a.test", "ok": False, "challenge": True,
+               "note": "浏览器验证页（站点在线，盯书机暂不代过）"}]
+    summary = addrbook.summarize(cfg, probes)
+    assert summary["state"] == addrbook.STATE_SINGLE_AVAILABLE
+    assert summary["available"] == ["https://a.test"]
+    assert summary["merged"][0]["probe"]["challenge"] is True

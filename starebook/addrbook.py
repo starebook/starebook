@@ -289,6 +289,39 @@ def remove_manual(cfg: dict, url: str) -> dict:
     return {"removed": removed, "still_in_pool": still}
 
 
+def remove_address(cfg: dict, url: str) -> dict:
+    """Delete an address from the pool entirely.
+
+    Different from ``remove_manual``: this drops every origin, including the
+    list pages that found it, so the row disappears now. If a list page still
+    lists that address, the next update brings it back -- that is the list
+    page doing its job, not a failure, and the UI says so.
+    """
+    normalized = normalize_url(url)
+    existed = any(row["url"] == normalized for row in merged(cfg))
+    if not existed:
+        return {"ok": False, "error": "地址不在地址池中"}
+
+    pool = cfg.get("pool", [])
+    cfg["pool"] = [item for item in pool if item.get("url") != normalized]
+    from_pool = len(cfg["pool"]) != len(pool)
+
+    touched: list[str] = []
+    for source in cfg.get("sources", []):
+        addresses = source.get("addresses", [])
+        if normalized in addresses:
+            source["addresses"] = [u for u in addresses if u != normalized]
+            touched.append(source.get("id") or "")
+
+    if cfg.get("selected") == normalized:
+        cfg["selected"] = ""
+    return {
+        "ok": True,
+        "from_pool": from_pool,
+        "from_sources": [sid for sid in touched if sid],
+    }
+
+
 def add_sources(cfg: dict, urls) -> dict:
     """Add list pages. The same page (after standardisation) can only exist once."""
     added: list[dict] = []
@@ -396,7 +429,7 @@ def apply_update(cfg: dict, sid: str, fetched: dict) -> dict:
     if not fetched.get("ok"):
         return _failed_update(source, str(fetched.get("error") or "更新失败"), now)
 
-    cleaned: list[str] = []
+    parsed_all: list[str] = []
     own_url = source.get("url")
     # A list page must not nominate itself (or its own host) as a site: the
     # page URL is not switchable, and its origin is the page's server, not a
@@ -410,11 +443,15 @@ def apply_update(cfg: dict, sid: str, fetched: dict) -> dict:
             url = normalize_url(str(raw))
         except ValueError:
             continue
-        if url in (own_url, own_origin) or url in cleaned:
+        if url in (own_url, own_origin) or url in parsed_all:
             continue
-        cleaned.append(url)
-    if not cleaned:
+        parsed_all.append(url)
+    if not parsed_all:
         return _failed_update(source, "未识别到站点地址，请确认是文本或 HTML 页面", now)
+    # No tombstone list on purpose: an address deleted by hand comes back if the
+    # page still lists it. That is the page doing its job; the UI tells the user
+    # instead of silently fighting the source.
+    cleaned = parsed_all
 
     old = list(source.get("addresses", []))
     manual = {item["url"] for item in cfg.get("pool", []) if item.get("url")}
@@ -464,6 +501,9 @@ def public_probe(probe: dict | None) -> dict | None:
         "latency_ms": probe.get("latency_ms"),
         "checked_at": probe.get("checked_at"),
         "note": probe.get("note") or "",
+        # Not "ok" but not dead either: the site answered with a browser-check
+        # page. The UI must not paint this red like an unreachable host.
+        "challenge": bool(probe.get("challenge")),
     }
 
 
@@ -485,7 +525,11 @@ def summarize(cfg: dict, probes: list[dict] | None = None) -> dict:
         merged_rows.append({**row, "probe": public_probe(probe)})
         if not probe:
             unknown.append(row["url"])
-        elif probe.get("ok"):
+        elif probe.get("ok") or probe.get("challenge"):
+            # A challenge page means the site is up and a browser gets through
+            # it. Clicking a book opens the browser anyway, so this address
+            # works for the user -- calling it dead would push them off a site
+            # they can actually use.
             available.append(row["url"])
         else:
             unavailable.append(row["url"])
