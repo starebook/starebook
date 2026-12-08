@@ -369,3 +369,21 @@ def test_fallback_provenance_is_real_over_http(monkeypatch):
     for item in d["items"]:
         assert item["link_fallback"] == OLD       # mirror that supplied it
         assert item["url"].startswith(OLD)        # honest, never spliced onto NEW
+
+
+def test_detail_cover_falls_back_instead_of_disappearing():
+    """The CDN often has covers100 only; a derived covers600 URL 502s.
+
+    Hiding the img on error made the detail card look like it lost the book.
+    Falling back to the working thumbnail keeps the cover on screen.
+    """
+    script = _script()
+    block = script.split("function detailRow(b){", 1)[1].split("function toggleDetail", 1)[0]
+    assert "data-fallback=" in block
+    assert "this.src!==this.dataset.fallback" in block
+    assert "onerror=\"this.style.display='none'\"" not in block
+
+
+def test_lightbox_uses_the_src_that_actually_loaded():
+    script = _script()
+    assert script.count("$('lightboxImg').src=img.src||img.dataset.full") == 3

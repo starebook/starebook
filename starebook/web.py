@@ -668,8 +668,12 @@ function detailRow(b){
   ];
   const fields=rows.map(([k,v])=>`<div><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join('');
   const cover=b.cover_large||b.cover||'';
+  // The CDN often serves only the covers100 variant: our derived covers600
+  // URL returns 502. Fall back to the original thumbnail instead of hiding
+  // the cover, so the detail card never looks like it lost the book.
+  const fallback=b.cover||'';
   return `<tr class="detail-row" data-detail="${esc(uid)}"><td colspan="6"><div class="detail-card">
-    ${cover?`<img class="cover-large" src="${esc(cover)}" data-full="${esc(cover)}" alt="封面" onerror="this.style.display='none'">`:''}
+    ${cover?`<img class="cover-large" src="${esc(cover)}" data-full="${esc(fallback||cover)}" data-fallback="${esc(fallback)}" alt="封面" onerror="if(this.dataset.fallback&&this.src!==this.dataset.fallback){this.src=this.dataset.fallback}else{this.style.display='none'}">`:''}
     <div style="flex:1;min-width:220px">
       <div style="font-size:15px;font-weight:600;margin-bottom:2px">${esc(b.title)}</div>
       <div class="hint" style="margin:0 0 8px">${esc((b.authors||[]).join(', ')||'-')}</div>
@@ -695,7 +699,7 @@ function toggleDetail(uid){
   const img=detail&&detail.querySelector('img.cover-large');
   if(img)img.onclick=e=>{
     e.preventDefault();e.stopPropagation();
-    $('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false;
+    $('lightboxImg').src=img.src||img.dataset.full||'';$('lightbox').hidden=false;
   };
 }
 // Event delegation: outbound links inside dynamically inserted preview cards
@@ -1374,7 +1378,7 @@ async function load(force=false,busyText=''){
       }
       const uid=esc(b.book_uid||b.book_key||'');
       rowParts.push(`<tr>
-      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover_large||b.cover)}" data-uid="${uid}" loading="lazy" title="点击展开本地试读书卡" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a class="book-open" href="#" data-uid="${uid}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
+      <td><div class="book-cell">${b.cover?`<img class="cover" src="${esc(b.cover)}" data-full="${esc(b.cover||b.cover_large||'')}" data-uid="${uid}" loading="lazy" title="点击展开本地试读书卡" onerror="this.style.display='none'">`:''}<div style="min-width:0"><div class="book-title"><span class="tag status-tag ${b.clicked?'seen':''}">${b.clicked?'已跳转':'未跳转'}</span>${b.is_new?`<span class="tag new" title="最近 ${d.ingested_badge_hours||24} 小时内首次收录到本地">新</span>`:''}<a class="book-open" href="#" data-uid="${uid}">${esc(b.title)}</a></div><div class="hint">${esc((b.authors||[]).join(', '))}</div></div></div></td>
       <td>${b.display_category_zh?`${esc(b.display_category_zh)}<div class="hint">${esc(b.display_category)}</div>`:esc(b.category)}</td><td><span class="${fmtClass(b.format)}">${esc(b.format||'-')}</span></td><td>${esc(b.size||'-')}</td><td>${esc(b.language||'-')}</td><td>${b.year||''}</td></tr>`);
       if(state.detailOpen.has(b.book_uid||b.book_key||''))rowParts.push(detailRow(b));
     }
@@ -1391,11 +1395,11 @@ async function load(force=false,busyText=''){
     document.querySelectorAll('#books img.cover').forEach(img=>img.onclick=e=>{
       e.preventDefault();e.stopPropagation();
       if(img.dataset.uid)toggleDetail(img.dataset.uid);
-      else {$('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false}
+      else {$('lightboxImg').src=img.src||img.dataset.full||'';$('lightbox').hidden=false}
     });
     document.querySelectorAll('#books img.cover-large').forEach(img=>img.onclick=e=>{
       e.preventDefault();e.stopPropagation();
-      $('lightboxImg').src=img.dataset.full||img.src;$('lightbox').hidden=false;
+      $('lightboxImg').src=img.src||img.dataset.full||'';$('lightbox').hidden=false;
     });
     $('page').textContent=`第 ${d.page} / ${d.pages} 页，共 ${d.total} 本`;
     const errors=d.errors||[],notes=d.notes||[];
