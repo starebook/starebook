@@ -729,9 +729,13 @@ def query_new_books(
     digest = window_digest()
     # The legacy display cap must never truncate the window: 「不丢新书」 means
     # every unseen batch stays visible, not just the newest 500/2000.
+    # v1.4.1: honor the requested sort. "window" keeps batch grouping (the
+    # default); "added"/"published" reorder within the same zero-request pool.
+    # 已逛 is now a concrete uid set, so re-sorting can never misalign it.
     result = query_books(
         {**cfg, "max_books": max(1, len(digest["books"]))},
-        "window", fmt, language, category, keyword, hide_clicked, page, False,
+        sort if sort in ("window", "added", "published") else "window",
+        fmt, language, category, keyword, hide_clicked, page, False,
         digest=digest,
     )
     result["view"] = "new"

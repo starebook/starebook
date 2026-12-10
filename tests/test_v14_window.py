@@ -47,7 +47,7 @@ def test_ensure_seen_store_archives_the_retired_global_cursor():
     report = window.ensure_seen_store()
     assert report["skipped"] is False
     assert store.get_meta("window_legacy_cursor_v1") == "1700000000.5"
-    assert window._load_seen() == {}
+    assert window.loaded_uids() == set() and window.cleared_uids() == set()
     # Idempotent, and the retired cursor is never replayed into the new model.
     assert window.ensure_seen_store()["skipped"] is True
     assert window.window_uids() == []
@@ -104,96 +104,113 @@ def test_archive_respects_partial_progress_and_is_reversible():
     window.ensure_baseline()
     window.ensure_seen_store()
     seed([card("n1", 21), card("n2", 22), card("n3", 23)], 900.0)
-    window.mark_seen("zlib:23")                          # one already browsed
-    assert window.window_uids() == ["zlib:22", "zlib:21", "zlib:20"]
+    # One book has appeared on screen but not been cleared yet: it stays in
+    # the stream until 「清除已逛」 is pressed.
+    window.mark_loaded(["zlib:23"])
+    assert window.window_uids() == ["zlib:23", "zlib:22", "zlib:21", "zlib:20"]
     report = window.archive_all_as_seen()
-    # Full batch sizes, not just the remaining ones; monotonic, never rewinds.
+    # Archive clears EVERY window book (appeared or not); none is deleted.
     assert report["books"] == 4
     assert window.window_uids() == []
-    seen = window._load_seen()
-    assert seen == {"900.0": 3, "800.0": 1}
-    # Reversible: reset ONLY the seen map, keep the marker so startup does not
-    # archive a second time. Books were never deleted.
-    window._write_seen({})
+    assert window.cleared_uids() == {"zlib:20", "zlib:21", "zlib:22", "zlib:23"}
+    # Reversible: reset ONLY the cleared set, keep the marker so startup does
+    # not archive a second time. Books were never deleted.
+    window._write_uid_set(window.CLEARED_KEY, set())
     assert window.archive_all_as_seen()["skipped"] is True
     assert len(window.window_uids()) == 4
     assert library.count() == 4
 
 
-def test_mark_seen_keeps_unbrowsed_books_for_next_time():
+def test_appeared_books_stay_visible_until_clear_and_others_survive():
     seed([card("a", 10)], 500.0)
     seed([card("b", 11), card("c", 12)], 600.0)
     window.ensure_baseline()
-    # Within the 600.0 batch, global_id DESC puts 12 ahead of 11.
     assert window.window_uids() == ["zlib:12", "zlib:11"]
-    result = window.mark_seen("zlib:12")
-    assert result["ok"] is True and result["remaining"] == 1
+    # Appearing does NOT remove a book; only 清除已逛 does.
+    window.mark_loaded(["zlib:12"])
+    assert window.window_uids() == ["zlib:12", "zlib:11"]
+    r = window.clear_seen()
+    assert r["ok"] is True and r["cleared"] == 1 and r["remaining"] == 1
     assert window.window_uids() == ["zlib:11"]
     assert library.count() == 3                  # nothing was deleted
     assert window.window_summary()["total_seen"] == 1
 
 
-def test_mark_seen_is_monotonic_and_idempotent():
+def test_clear_seen_is_idempotent_and_resets_the_appeared_batch():
     seed([card("a", 20), card("b", 21), card("c", 22)], 700.0)
     window.ensure_baseline()
-    window.mark_seen("zlib:21")                  # 22 and 21 consumed
+    window.mark_loaded(["zlib:22", "zlib:21"])   # appeared in this browsing
+    r = window.clear_seen()
+    assert r["cleared"] == 2
     assert window.window_uids() == ["zlib:20"]
-    window.mark_seen("zlib:21")                  # replay must not rewind
+    # A second clear with nothing newly appeared is a no-op (never rewinds).
+    assert window.clear_seen()["cleared"] == 0
     assert window.window_uids() == ["zlib:20"]
-    window.mark_seen("zlib:20")                  # advance further
+    # New page appears -> fresh appeared batch, clear again removes only those.
+    window.mark_loaded(["zlib:20"])
+    assert window.clear_seen()["cleared"] == 1
     assert window.window_uids() == []
-    window.mark_seen("zlib:22")                  # an older uid must not rewind
-    assert window.window_uids() == []
-    assert library.count() == 3
 
 
-def test_new_batch_is_never_swallowed_by_an_old_watermark():
+def test_clear_seen_by_uid_is_sort_independent():
+    """The defining v1.4.1 rule: 出现过即已逛, regardless of ordering."""
+    seed([card("a", 30), card("b", 31), card("c", 32), card("d", 33)], 800.0)
+    window.ensure_baseline()
+    # First sort shows a,b,c; re-sort shows b,c,d. All four appeared.
+    window.mark_loaded(["zlib:30", "zlib:31", "zlib:32"])
+    window.mark_loaded(["zlib:31", "zlib:32", "zlib:33"])
+    assert window.loaded_uids() == {"zlib:30", "zlib:31", "zlib:32", "zlib:33"}
+    assert window.clear_seen()["cleared"] == 4
+    assert window.window_uids() == []
+    assert library.count() == 4
+
+
+def test_new_batch_is_never_swallowed_by_an_old_clear():
     seed([card("a", 30), card("b", 31)], 800.0)
     window.ensure_baseline()
-    window.dismiss_batch(800.0)                  # whole first round put aside
+    window.mark_loaded(["zlib:31", "zlib:30"])
+    window.clear_seen()                          # whole first round put aside
     assert window.window_uids() == []
     seed([card("fresh", 32), card("fresh2", 33)], 900.0)
-    # A single global cursor would treat this newer batch as already consumed.
+    # A cleared uid set never hides a NEW batch's never-seen uids.
     assert window.window_uids() == ["zlib:33", "zlib:32"]
     assert library.count() == 4
 
 
-def test_dismiss_batch_only_affects_that_batch():
-    # The first seed becomes the baseline batch; both later rounds stay in the
-    # window, which is exactly the "two batches coexist" case from the review.
+def test_clear_seen_touches_only_the_appeared_books():
     seed([card("baseline", 40)], 1000.0)
     window.ensure_baseline()
     seed([card("b1", 41), card("b2", 42)], 1100.0)
     seed([card("b3", 43)], 1200.0)
     assert window.window_uids() == ["zlib:43", "zlib:42", "zlib:41", "zlib:40"]
-    r = window.dismiss_batch(1100.0)
-    assert r["ok"] is True and r["dismissed"] == 2
+    window.mark_loaded(["zlib:41", "zlib:42"])
+    assert window.clear_seen()["cleared"] == 2
     assert window.window_uids() == ["zlib:43", "zlib:40"]
     assert library.count() == 4
-    assert window.dismiss_batch(999.0)["reason"] == "batch_not_found"
 
 
-def test_mark_seen_refuses_when_a_filter_is_active():
+def test_clear_seen_refuses_when_a_filter_is_active():
     seed([card("a", 50), card("b", 51)], 1200.0)
     window.ensure_baseline()
-    r = window.mark_seen("zlib:51", filtered=True)
-    assert r == {"ok": False, "reason": "filtered"}
+    assert window.clear_seen(filtered=True) == {"ok": False, "reason": "filtered"}
     assert window.window_uids() == ["zlib:51", "zlib:50"]
-    assert window.mark_seen("zlib:999")["reason"] == "not_in_window"
 
 
-def test_segments_report_total_seen_remaining_newest_first():
+def test_segments_report_appeared_cleared_newest_first():
     seed([card("baseline", 60)], 1300.0)
     window.ensure_baseline()
     seed([card("n1", 61), card("n2", 62), card("n3", 63)], 1400.0)
-    window.mark_seen("zlib:62")                  # consumed 63, 62 of new batch
+    window.mark_loaded(["zlib:63", "zlib:62"])   # appeared, not cleared yet
     segs = window.window_segments()
     assert len(segs) == 2
     assert segs[0]["ts"] == 1400.0
     assert segs[0]["total"] == 3
-    assert segs[0]["seen"] == 2 and segs[0]["remaining"] == 1
+    assert segs[0]["appeared"] == 2 and segs[0]["seen"] == 0
+    assert segs[0]["remaining"] == 3
     assert segs[1]["ts"] == 1300.0 and segs[1]["total"] == 1
-    assert segs[1]["remaining"] == 1
+    assert window.clear_seen()["cleared"] == 2
+    segs = window.window_segments()
+    assert segs[0]["seen"] == 2 and segs[0]["remaining"] == 1
     assert window.window_summary()["total"] == 2
 
 

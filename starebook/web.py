@@ -305,6 +305,9 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 .link-via.warn{color:var(--amber)}
 .link-via b{font-weight:600}
 .book-open{cursor:pointer}
+/* v1.4.1: one transient confirmation toast for 「清除已逛」. */
+#toast{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);background:#1f2937;color:#fff;padding:11px 18px;border-radius:9px;font-size:13px;box-shadow:0 8px 30px rgba(0,0,0,.22);z-index:999;max-width:90vw;text-align:center}
+#toast[hidden]{display:none}
 </style></head><body>
 <header><h1>StareBook</h1><small>零登录 · 只跳源站 · 不消耗下载额度</small><button class="ghost mini" id="settingsBtn" style="margin-left:auto">网络设置</button></header>
 <main>
@@ -329,10 +332,10 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
     <span class="hint" id="viewHint" style="margin:0"></span>
   </div>
   <div class="row">
-    <select id="sort"><option value="added">最新添加（站点全局 ID）</option><option value="published">出版时间（同年按最新添加）</option></select>
+    <select id="sort"><option value="window">按收录批次</option><option value="added">最新添加（站点全局 ID）</option><option value="published">出版时间（同年按最新添加）</option></select>
     <button class="ghost mini" id="formatBtn">格式（全部）</button>
     <button class="ghost mini" id="langBtn">语言（全部）</button>
-    <button class="ghost mini lang-chip" id="zhQuick" title="全站最新里的中文快捷筛选">中文 500</button>
+    <button class="ghost mini lang-chip" id="zhQuick" title="只看中文 + 繁体字，可随时取消">只看中文</button>
     <button class="ghost mini" id="catBtn">分类（全部）</button>
     <input id="keyword" placeholder="书名 / 作者关键词" size="22">
     <button class="mini" id="searchBtn">搜索</button>
@@ -344,6 +347,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
   </div>
   <div class="selected-cats" id="selectedCats" hidden></div>
   <div class="stats" id="stats">正在加载书单，请稍候…</div>
+  <div id="windowOps" hidden style="margin:6px 0 2px"><button class="ghost mini" id="clearSeenBtn" title="把翻页中出现过的书从「没看过的」清掉，书不会删除">清除已逛</button> <span class="hint" id="clearSeenHint"></span></div>
 </div>
 <div class="meta-panel" id="metaPanel">
   <div class="hint" id="status"></div>
@@ -384,6 +388,7 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 </div>
 </main>
 <div class="lightbox" id="lightbox" hidden><img id="lightboxImg" alt="封面大图"></div>
+<div id="toast" hidden></div>
 <button class="to-top" id="toTop" hidden>↑ 返回顶部</button>
 <div class="modal" id="switchModal" hidden>
   <div class="modal-box switch-box">
@@ -461,9 +466,13 @@ pre.diag{background:#f8fafc;border:1px solid var(--line);border-radius:8px;paddi
 </div>
 <script>
 const $ = id => document.getElementById(id);
+let toastTimer=null;
+function toast(msg){const t=$('toast');t.textContent=msg;t.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{t.hidden=true},4200)}
 let state = {
   page:1, view:null, mode:'new',
-  applied:{sort:'added',fmt:'',language:'',category:'',keyword:''},
+  // Each view keeps its OWN sort: changing 全站最新 must not反显 in 没看过的.
+  sortByMode:{new:'window',all:'added',zh:'added'},
+  applied:{sort:'window',fmt:'',language:'',category:'',keyword:''},
   draftFmts:new Set(), draftLangs:new Set(), draftCats:new Set(),
   currentTask:null, allTask:null, allTaskUrls:[], allTimer:null, curTimer:null,
   pickerKind:null, retrying:false, busyCount:1, firstLoad:true, onlyHasBooks:false,
@@ -549,13 +558,12 @@ function updateViewHint(){
   const v=$('viewHint');
   if(state.mode==='new'){
     v.textContent='';
-  }else if(state.mode==='zh'){
-    v.textContent='全站最新 · 只看中文 500（存量视图）';
   }else{
     v.textContent='本地全部书，标记已逛不影响这里';
   }
-  // The new-books stream is ordered by local batch, not the site add id.
-  $('sort').disabled = state.mode==='new';
+  // v1.4.1: sorting is enabled in EVERY view. 已逛 is a concrete uid set, so
+  // reordering can no longer misalign 清除已逛.
+  $('sort').disabled = false;
 }
 // One global "when was this list fetched" stamp. Books in one fetch all share
 // the same moment, so a per-book time would just repeat the same number.
@@ -984,9 +992,12 @@ function applySearch(){
 $('searchBtn').onclick=applySearch;
 $('keyword').onkeydown=e=>{if(e.key==='Enter')applySearch()};
 $('resetBtn').onclick=()=>{
-  $('sort').value='added';$('keyword').value='';
+  const def=state.mode==='new'?'window':'added';
+  $('sort').value=def;$('keyword').value='';
+  state.sortByMode[state.mode]=def;
   state.draftFmts.clear();state.draftLangs.clear();state.draftCats.clear();
-  state.applied={sort:'added',fmt:'',language:'',category:'',keyword:''};
+  $('zhQuick').classList.remove('on');
+  state.applied={sort:def,fmt:'',language:'',category:'',keyword:''};
   state.page=1;updatePickerLabels();load();
 };
 async function startRefresh(){
@@ -1024,66 +1035,58 @@ async function pollRefresh(){
   if(await tick())state.refreshTimer=setInterval(tick,1000);
 }
 $('refreshBtn').onclick=startRefresh;
-// 中文 500 is a shortcut inside 全站最新, not a third peer view: the data
-// channel stays `zh`, but the top tab keeps 全站最新 highlighted and the chip
-// in the filter row shows the active subset.
+// Two peer views only. 「只看中文」is now an in-place language filter (中文 +
+// 繁体字), NOT a third view: it never jumps you to 全站最新 and works in any
+// view. Each view keeps its own sort so switching cannot反显 another's choice.
 function applyViewMode(mode){
   if(mode===state.mode)return;
+  state.sortByMode[state.mode]=$('sort').value;   // save the view we leave
   state.mode=mode;
+  const want=state.sortByMode[mode]||'window';
+  $('sort').value=want;state.applied.sort=want;    // restore the target's sort
   state.detailOpen.clear();
   document.querySelectorAll('#viewTabs .view-tab').forEach(x=>{
-    const on=x.dataset.mode===(mode==='zh'?'all':mode);
+    const on=x.dataset.mode===mode;
     x.classList.toggle('on',on);
     x.classList.toggle('ghost',!on);
   });
-  $('zhQuick').classList.toggle('on',mode==='zh');
-  // v1.4: the new-books stream reads the WHOLE library, so language/category
-  // filters stay valid there. The two legacy views use narrow pools where a
-  // leftover filter would silently return zero books, so only those clear.
+  // Leaving 没看过的 clears its in-place filter; language filter is now owned
+  // by the 「只看中文」chip and must NOT leak into 全站最新.
+  state.draftLangs.clear();state.applied.language='';
   if(mode!=='new'){
-    state.draftLangs.clear();state.draftCats.clear();
-    state.applied.language='';state.applied.category='';
+    state.draftCats.clear();state.applied.category='';
   }
-  state.page=1;state.zhDone=false;state.subcatDone=false;
+  $('zhQuick').classList.remove('on');
+  state.page=1;state.subcatDone=false;
   updatePickerLabels();
-  if(mode==='zh')renderZhStrip({state:'running',total:0,done:0,zh_total:0,requests:0});
-  load(false,mode==='new'?'正在加载没看过的…':mode==='zh'?'正在整理中文书单…':'正在加载全站书单…');
+  load(false,mode==='new'?'正在加载没看过的…':'正在加载全站书单…');
 }
 $('viewTabs').addEventListener('click',e=>{
   const b=e.target.closest('button[data-mode]');
   if(b)applyViewMode(b.dataset.mode);
 });
-$('zhQuick').onclick=()=>applyViewMode(state.mode==='zh'?'all':'zh');
-// Batch-row operations. Delegated on #books because its innerHTML is rebuilt
-// on every load(). 「翻过的页标记已逛」uses the LAST book on the current page,
-// so it advances each touched batch to exactly that position; 「整批收起」
-// only touches the batch whose header was clicked. Neither ever deletes a book.
-$('books').addEventListener('click',async e=>{
-  const b=e.target.closest('button[data-window]');
-  if(!b)return;
-  const a=state.applied;
-  const filtered=!!(a.fmt||a.language||a.category||a.keyword);
-  let url='';
-  if(b.dataset.window==='mark'){
-    const items=(state.view&&state.view.items)||[];
-    const last=items.length?items[items.length-1]:null;
-    const uid=last?(last.book_uid||last.book_key||''):'';
-    if(!uid)return;
-    url='/api/window/mark-seen?uid='+encodeURIComponent(uid)+'&filtered='+(filtered?'1':'0');
-  }else if(b.dataset.window==='dismiss'){
-    url='/api/window/dismiss-batch?ts='+encodeURIComponent(b.dataset.ts||'0');
-  }else return;
-  b.disabled=true;
+// 「只看中文」: toggle 中文 + 繁体字 as a language filter in the CURRENT view.
+$('zhQuick').onclick=()=>{
+  const on=$('zhQuick').classList.toggle('on');
+  state.draftLangs.clear();
+  if(on){state.draftLangs.add('中文');state.draftLangs.add('繁体字')}
+  state.applied.language=[...state.draftLangs].join(',');
+  state.page=1;updatePickerLabels();load();
+};
+// v1.4.1: ONE window operation, globally placed above the list. 「清除已逛」
+// removes every book that has appeared on screen; books are never deleted and
+// stay reachable from 全站最新.
+$('clearSeenBtn').onclick=async()=>{
+  const btn=$('clearSeenBtn');btn.disabled=true;
   try{
-    const r=await api(url,{method:'POST'});
-    if(r&&r.ok===false&&r.reason==='filtered'){
-      alert('当前有筛选，不能按页标记已逛（会连带标记没看到的书）。请清空筛选，或点「整批收起」。');
-      return;
+    const r=await api('/api/window/clear-seen',{method:'POST'});
+    if(r&&r.ok){
+      toast('已从「没看过的」清除，如仍需查看可切换到「全站最新」。');
+      state.detailOpen.clear();state.page=1;
+      await load(false,'正在更新书单…');
     }
-    state.detailOpen.clear();state.page=1;
-    await load(false,'正在更新这一批…');
-  }finally{b.disabled=false}
-});
+  }finally{btn.disabled=false}
+};
 $('zhStrip').addEventListener('click',async e=>{
   const b=e.target.closest('button[data-zh]');
   if(!b)return;
@@ -1307,6 +1310,11 @@ async function load(force=false,busyText=''){
         ? `中文 ${d.total} 本（覆盖 ${covered} 类）`
         : `共 ${d.total} 本（覆盖 ${covered} 类） · 中文 ${d.zh_total||0} 本`;
     $('stats').textContent=`${head} · 新收录 ${d.ingested_new_total||0} 本 · 已跳转 ${d.clicked_total} 本`;
+    // 「清除已逛」lives once above the list, only in 没看过的. Its count comes
+    // from the books that actually appeared (window.segments[].appeared).
+    const appeared=(d.window&&d.window.segments||[]).reduce((n,s)=>n+(s.appeared||0),0);
+    $('windowOps').hidden=d.view!=='new'||!appeared;
+    $('clearSeenHint').textContent=appeared?`已翻到 ${appeared} 本，可一次清掉`:'';
     $('newCount').textContent=d.view==='new'?`(${d.total})`:'';
     $('catBtn').title=d.subcat_total?`已识别 ${d.subcat_covered}/${d.subcat_total} 个二级分类（补全 ${d.subcat_filled}/${d.digest_books||0} 本）`:'';
     renderFetched(d);
@@ -1332,21 +1340,17 @@ async function load(force=false,busyText=''){
     const rowParts=[];
     let lastBatch=null;
     const segs=new Map(((d.window&&d.window.segments)||[]).map(s=>[String(s.ts),s]));
-    const av=state.applied;
-    const filtered=!!(av.fmt||av.language||av.category||av.keyword);
     for(const b of d.items){
       const ts=b.first_seen_at||0;
       if(d.view==='new'&&ts&&ts!==lastBatch){
-        const s=segs.get(String(ts))||{total:0,seen:0,remaining:0};
+        const s=segs.get(String(ts))||{total:0,seen:0,remaining:0,appeared:0};
         const top=lastBatch===null;
         const label=top?'新一轮':'上一轮没逛完';
         const batchNote=top&&!s.seen?'（首次收录·站点当前书架）':'';
-        const markBtn=top
-          ? `<button class="ghost mini" data-window="mark" ${filtered?'disabled title="有筛选时禁用：会连带标记未看到的书；请清空筛选或用整批收起"':''}>翻过的页标记已逛</button>`
-          : '';
+        // v1.4.1: no per-batch buttons. One global 「清除已逛」 above the list
+        // removes every appeared book; batch head is informational only.
         rowParts.push(`<tr class="batch-row"><td colspan="6"><div class="batch-head">
-          <span><b>${label}</b>${batchNote} · 本地收录于 ${fmtTime(ts)}（${relTime(ts)}） · 共 ${s.total} 本 · 已逛 ${s.seen} 本 · <em>未逛 ${s.remaining} 本</em>${filtered?' <span class="hint">（有筛选，页级标记已禁用）</span>':''}</span>
-          <span class="batch-ops"><button class="ghost mini" data-window="dismiss" data-ts="${ts}">这批不看了</button>${markBtn}</span>
+          <span><b>${label}</b>${batchNote} · 本地收录于 ${fmtTime(ts)}（${relTime(ts)}） · 共 ${s.total} 本 · 已逛 ${s.seen} 本 · <em>未逛 ${s.remaining} 本</em>${s.appeared?` · 翻到 ${s.appeared} 本`:''}</span>
         </div></td></tr>`);
         lastBatch=ts;
       }
@@ -1424,7 +1428,7 @@ async function load(force=false,busyText=''){
       if(again)again.onclick=()=>{again.disabled=true;again.textContent='正在重试…';startRefresh()};
     }
     if(rf.state==='done'&&rf.new_books>0){
-      $('status').innerHTML+=`<div class="note">本次新收录 ${rf.new_books} 本。首次收录是一个批次的站点当前书架，不是今天新上架；不想逐页翻可以在「没看过的」批次头点「这批不看了」，书不会删。</div>`;
+      $('status').innerHTML+=`<div class="note">本次新收录 ${rf.new_books} 本。首次收录是一个批次的站点当前书架，不是今天新上架；翻过之后可点上方「清除已逛」一次清掉，书不会删。</div>`;
     }
     if(sub.state==='running'&&state.applied.category){
       $('status').innerHTML+='<br><span class="warn">分类信息补全中，按小类筛选的结果可能不完整；完成后自动刷新。</span>';
@@ -1760,6 +1764,14 @@ def view(
             pool = home.get("books", [])
             zh_status = zh_channel.status()
         subcat_status = subcat.ensure_started(pool, cfg) if pool else subcat.status()
+    if new_mode:
+        # v1.4.1「出现过即已逛」: any book rendered in 没看过的 counts as seen,
+        # no interaction needed. Record by CONCRETE uid on every page load, so
+        # changing the sort can never change what is considered browsed.
+        window.mark_loaded([
+            item.get("book_uid") or item.get("book_key") or ""
+            for item in (books.get("items") or [])
+        ])
     book = _address_book(cfg, probes)
     # First-run guidance only when there is genuinely nothing to browse: no
     # address to switch to and no books on screen. A leftover list page that
@@ -2077,16 +2089,20 @@ def refresh_status() -> dict:
 
 # --- v1.4: window consumption + explicit L2 catch-up ----------------------
 
-@app.post("/api/window/mark-seen")
-def window_mark_seen(uid: str = "", filtered: bool = False) -> dict:
-    """「翻过的页标记已逛」: advance per-batch watermarks, never delete a book."""
-    return window.mark_seen(uid, filtered)
+@app.post("/api/window/mark-loaded")
+def window_mark_loaded(uids: str = "") -> dict:
+    """Record that these books appeared on screen in 没看过的 (appeared = seen).
+
+    One comma-separated ``uids`` string: a page render reports every row it
+    showed. Accumulative and idempotent; sorting never affects membership.
+    """
+    return window.mark_loaded([u for u in uids.split(",") if u])
 
 
-@app.post("/api/window/dismiss-batch")
-def window_dismiss_batch(ts: float = 0.0) -> dict:
-    """「整批收起」: mark one whole batch as browsed, never delete a book."""
-    return window.dismiss_batch(ts)
+@app.post("/api/window/clear-seen")
+def window_clear_seen(filtered: bool = False) -> dict:
+    """「清除已逛」: move every appeared book out of 没看过的 (never deleted)."""
+    return window.clear_seen(filtered)
 
 
 @app.get("/api/catchup/plan")

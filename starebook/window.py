@@ -35,7 +35,14 @@ from . import library, store
 # --- meta keys -------------------------------------------------------------
 
 BASELINE_KEY = "window_baseline_ts_v1"
-SEEN_KEY = "window_seen_v1"            # {"<batch_ts>": books already browsed}
+SEEN_KEY = "window_seen_v1"            # legacy per-batch counts; no longer read
+# v1.4.1: "已逛" = a CONCRETE set of books that were ever loaded on screen.
+# ``loaded`` accumulates on every page render (a book only needs to APPEAR,
+# no interaction required), so sorting can never change what is considered
+# browsed. ``cleared`` is the snapshot a user removed with 「清除已逛」.
+# Both are uid sets; no positions, no thresholds, no book deletion.
+LOADED_KEY = "window_loaded_v1"        # json list[str]: ever shown in the stream
+CLEARED_KEY = "window_cleared_v1"      # json list[str]: removed via 清除已逛
 LEGACY_CURSOR_KEY = "window_cursor_ts_v1"   # archived, never read again
 HISTORY_KEY = "catchup_check_history_v1"
 LAST_CHECK_KEY = "catchup_last_check_at_v1"
@@ -144,12 +151,17 @@ def ensure_seen_store() -> dict:
     could silently hide books. Archiving it keeps the transition auditable and
     never loses a book.
     """
-    if store.get_meta(SEEN_KEY, ""):
+    if store.get_meta(LOADED_KEY, "") and store.get_meta(CLEARED_KEY, ""):
         return {"skipped": True}
     legacy = store.get_meta(LEGACY_CURSOR_KEY, "") or ""
     if legacy and legacy not in ("0", "0.0"):
         store.set_meta("window_legacy_cursor_v1", legacy)
-    store.set_meta(SEEN_KEY, "{}")
+    # v1.4.1: fresh uid-set model. Old per-batch watermark is intentionally NOT
+    # migrated (no released users yet); archive/seeded state lives in cleared.
+    if not store.get_meta(LOADED_KEY, ""):
+        store.set_meta(LOADED_KEY, "[]")
+    if not store.get_meta(CLEARED_KEY, ""):
+        store.set_meta(CLEARED_KEY, "[]")
     return {"skipped": False, "archived_legacy_cursor": legacy or None}
 
 
@@ -158,29 +170,26 @@ def archive_all_as_seen() -> dict:
     as already browsed, so the stream starts clean and only FUTURE batches
     appear from the top.
 
-    Writes ONLY ``window_seen_v1`` (per-batch seen counts) plus a marker.
+    Adds every current window book to the ``cleared`` uid set plus a marker.
     No book row is deleted, ``books.first_seen_at`` is never changed, and no
-    user-book relation is created. Fully reversible: setting
-    ``window_seen_v1`` back to ``{}`` restores the whole window (keep the
-    marker so startup does not archive a second time).
+    user-book relation is created. Fully reversible: clearing
+    ``window_cleared_v1`` restores the whole window (keep the marker so startup
+    does not archive a second time).
 
     The marker makes this run EXACTLY ONCE. A batch fetched after this moment
-    has no seen entry, so it is shown in full -- 「不丢新书」 is preserved.
+    has uids absent from ``cleared``, so it is shown in full -- 「不丢新书」
+    is preserved.
     """
     if store.get_meta(ARCHIVE_ALL_KEY, "") == "1":
         return {"skipped": True}
     rows = _all_window_rows()
-    totals: dict[str, int] = defaultdict(int)
-    for _, ts in rows:
-        totals[str(ts)] += 1
-    seen = _load_seen()
-    for key, total in totals.items():
-        seen[key] = max(seen.get(key, 0), total)   # monotonic, never rewinds
-    _write_seen(seen)
+    cleared = cleared_uids()
+    cleared.update(uid for uid, _ in rows)
+    _write_uid_set(CLEARED_KEY, cleared)
     store.set_meta(ARCHIVE_ALL_KEY, "1")
     return {
         "skipped": False,
-        "batches": len(totals),
+        "batches": len({ts for _, ts in rows}),
         "books": len(rows),
         "remaining": len(window_uids()),
         "baseline_ts": baseline_ts(),
@@ -216,6 +225,33 @@ def _write_seen(seen: dict[str, int]) -> None:
     store.set_meta(SEEN_KEY, json.dumps(seen, ensure_ascii=False))
 
 
+def _load_uid_set(key: str) -> set[str]:
+    raw = store.get_meta(key, "")
+    if not raw:
+        return set()
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return set()
+    if not isinstance(data, list):
+        return set()
+    return {str(x) for x in data if x}
+
+
+def _write_uid_set(key: str, uids: set[str]) -> None:
+    store.set_meta(key, json.dumps(sorted(uids), ensure_ascii=False))
+
+
+def loaded_uids() -> set[str]:
+    """Books that have ever been rendered in the 没看过的 stream."""
+    return _load_uid_set(LOADED_KEY)
+
+
+def cleared_uids() -> set[str]:
+    """Books the user explicitly removed with 「清除已逛」."""
+    return _load_uid_set(CLEARED_KEY)
+
+
 # --- window query ----------------------------------------------------------
 
 WINDOW_ORDER = "first_seen_at DESC, global_id DESC, year DESC"
@@ -238,26 +274,15 @@ def _all_window_rows() -> list[tuple[str, float]]:
     return [(r[0], float(r[1] or 0.0)) for r in rows]
 
 
-def _visible_uids(rows: list[tuple[str, float]], seen: dict[str, int]) -> list[str]:
-    """Drop the first ``seen[batch]`` books of each batch.
-
-    ``rows`` is ordered by ``first_seen_at DESC``, so all rows of one batch are
-    contiguous and the running counter is exactly the position inside that
-    batch. Continuous integer progress, no threshold, no book deletion.
-    """
-    out: list[str] = []
-    pos: dict[str, int] = defaultdict(int)
-    for uid, ts in rows:
-        key = str(ts)
-        i = pos[key]
-        pos[key] = i + 1
-        if i >= seen.get(key, 0):
-            out.append(uid)
-    return out
-
-
 def window_uids() -> list[str]:
-    return _visible_uids(_all_window_rows(), _load_seen())
+    """Books still in 没看过的: in-window minus the user-cleared set.
+
+    v1.4.1 no longer uses per-batch position watermarks. A book leaves ONLY
+    when the user presses 「清除已逛」, which moves the concrete uids that
+    appeared on screen into ``cleared``. Re-sorting never changes membership.
+    """
+    cleared = cleared_uids()
+    return [uid for uid, _ in _all_window_rows() if uid not in cleared]
 
 
 def window_books() -> list[dict]:
@@ -265,19 +290,61 @@ def window_books() -> list[dict]:
     return library.get_books(window_uids())
 
 
+def mark_loaded(uids: list[str]) -> dict:
+    """「出现过即已逛」: record that these books were rendered on screen.
+
+    Called by /api/view whenever the 没看过的 stream returns a page. Accumulative
+    and idempotent; a uid that appears again under a different sort just stays
+    in the set. No interaction with the book (展开/点击) is required.
+    """
+    current = loaded_uids()
+    before = len(current)
+    current.update(str(u) for u in uids if u)
+    _write_uid_set(LOADED_KEY, current)
+    return {"ok": True, "loaded": len(current), "added": len(current) - before}
+
+
+def clear_seen(filtered: bool = False) -> dict:
+    """「清除已逛」: move every *appeared* uid into the cleared set.
+
+    Books stay in the library and remain reachable from 全站最新. The cleared
+    set is monotonic; reappearing after a future fetch does not un-clear them.
+    """
+    if filtered:
+        return {"ok": False, "reason": "filtered"}
+    appeared = loaded_uids()
+    cleared = cleared_uids()
+    before = len(cleared)
+    cleared.update(appeared)
+    _write_uid_set(CLEARED_KEY, cleared)
+    # Reset loaded so the next browsing session starts a fresh batch of
+    # "appeared" books; cleared keeps everything ever dismissed.
+    store.set_meta(LOADED_KEY, "[]")
+    return {
+        "ok": True,
+        "cleared": len(cleared) - before,
+        "remaining": len(window_uids()),
+        "segments": window_segments(),
+    }
+
+
 def window_segments() -> list[dict]:
     """Per-batch progress for the batch header rows. Newest first."""
     rows = _all_window_rows()
-    seen = _load_seen()
+    cleared = cleared_uids()
+    loaded = loaded_uids()
     grouped: dict[str, dict] = {}
-    for _, ts in rows:
+    for uid, ts in rows:
         key = str(ts)
         seg = grouped.setdefault(key, {
-            "ts": ts, "total": 0, "seen": 0, "remaining": 0,
+            "ts": ts, "total": 0, "seen": 0, "remaining": 0, "appeared": 0,
         })
         seg["total"] += 1
-    for key, seg in grouped.items():
-        seg["seen"] = min(seen.get(key, 0), seg["total"])
+        if uid in cleared:
+            seg["seen"] += 1
+        elif uid in loaded:
+            seg["appeared"] += 1
+    for seg in grouped.values():
         seg["remaining"] = seg["total"] - seg["seen"]
     return [
         seg for _, seg in sorted(grouped.items(), key=lambda kv: -kv[1]["ts"])
@@ -298,51 +365,9 @@ def window_summary() -> dict:
     }
 
 
-def mark_seen(uid: str, filtered: bool = False) -> dict:
-    """「翻过的页标记已逛」: advance each touched batch to ``uid``'s position.
-
-    ``uid`` is the LAST book on the current page, so this works regardless of
-    which page the user is on. With a filter active the visible page is a
-    subset and marking by position would also consume books the user never
-    saw, so the caller disables it and the backend refuses as a second guard.
-    """
-    if filtered:
-        return {"ok": False, "reason": "filtered"}
-    rows = _all_window_rows()
-    idx = next((i for i, (u, _) in enumerate(rows) if u == uid), -1)
-    if idx < 0:
-        return {"ok": False, "reason": "not_in_window"}
-    seen = _load_seen()
-    counts: dict[str, int] = defaultdict(int)
-    for _, ts in rows[:idx + 1]:
-        counts[str(ts)] += 1
-    for key, n in counts.items():
-        seen[key] = max(seen.get(key, 0), n)   # monotonic, never rewinds
-    _write_seen(seen)
-    return {
-        "ok": True, "remaining": len(window_uids()),
-        "segments": window_segments(),
-    }
-
-
-def dismiss_batch(ts: float) -> dict:
-    """「整批收起」: mark one whole batch as browsed. Other batches untouched."""
-    rows = _all_window_rows()
-    target: str | None = None
-    for _, t in rows:
-        if abs(t - float(ts)) < 1e-6:
-            target = str(t)
-            break
-    if target is None:
-        return {"ok": False, "reason": "batch_not_found"}
-    total = sum(1 for _, t in rows if str(t) == target)
-    seen = _load_seen()
-    seen[target] = max(seen.get(target, 0), total)
-    _write_seen(seen)
-    return {
-        "ok": True, "dismissed": total, "remaining": len(window_uids()),
-        "segments": window_segments(),
-    }
+# v1.4.1: the old per-batch `mark_seen` / `dismiss_batch` watermarks are GONE.
+# 已逛 is now a concrete uid set: `mark_loaded` records what appeared on screen
+# and `clear_seen` removes every appeared book. No positions, no thresholds.
 
 
 # --- per-category update frequency -----------------------------------------

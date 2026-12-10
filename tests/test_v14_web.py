@@ -76,28 +76,32 @@ def test_new_view_is_local_only_and_never_calls_build_digest(monkeypatch):
 def test_window_and_catchup_endpoints_are_registered():
     paths = _routes()
     for path in (
-        "/api/window/mark-seen", "/api/window/dismiss-batch",
+        "/api/window/mark-loaded", "/api/window/clear-seen",
         "/api/catchup/plan", "/api/catchup/status",
         "/api/catchup/start", "/api/catchup/cancel",
     ):
         assert path in paths
-    assert "/api/window/advance" not in paths
-    assert "/api/window/rewind" not in paths
+    # The two per-batch watermark endpoints are gone: 已逛 is a uid set now.
+    assert "/api/window/mark-seen" not in paths
+    assert "/api/window/dismiss-batch" not in paths
 
 
-def test_mark_seen_and_dismiss_endpoints_never_delete_books():
+def test_mark_loaded_and_clear_seen_endpoints_never_delete_books():
     library.upsert([card("a", 20), card("b", 21)], BASE, 2100.0)
     window.ensure_baseline()
     before = library.count()
-    r = web.window_mark_seen(uid="zlib:21")
-    assert r["ok"] is True and r["remaining"] == 1
+    # Appearing on screen does not remove a book; only 清除已逛 does.
+    web.window_mark_loaded(uids="zlib:21")
+    assert window.window_uids() == ["zlib:21", "zlib:20"]
+    r = web.window_clear_seen()
+    assert r["ok"] is True and r["cleared"] == 1 and r["remaining"] == 1
     assert library.count() == before
     assert window.window_uids() == ["zlib:20"]
-    r2 = web.window_dismiss_batch(ts=2100.0)
-    assert r2["ok"] is True and r2["dismissed"] == 2
+    web.window_mark_loaded(uids="zlib:20")
+    assert web.window_clear_seen()["cleared"] == 1
     assert window.window_uids() == []
     assert library.count() == before
-    assert web.window_mark_seen(uid="zlib:21", filtered=True) == {
+    assert web.window_clear_seen(filtered=True) == {
         "ok": False, "reason": "filtered"
     }
 
@@ -173,18 +177,24 @@ def test_api_view_and_catchup_status_serialize_over_http(monkeypatch):
     assert "cancel" not in s.json()
 
 
-def test_batch_grouping_and_sort_lock_are_present():
+def test_batch_grouping_and_sort_are_enabled():
     script = _script()
     assert 'class="batch-row"' in script
     assert "本地收录于" in script
-    assert "$('sort').disabled = state.mode==='new'" in script
+    # v1.4.1: sorting is enabled in every view (已逛 is a uid set, not a page
+    # watermark), and each view keeps its own sort value.
+    assert "$('sort').disabled = false" in script
+    assert "sortByMode" in script
     for token in (
-        'data-window="mark"', 'data-window="dismiss"',
-        "翻过的页标记已逛", "这批不看了", "新一轮", "上一轮没逛完",
-        "window.segments", "未逛 ${s.remaining} 本",
-        "首次收录·站点当前书架",
+        "clearSeenBtn", "清除已逛", "window.segments",
+        "未逛 ${s.remaining} 本", "新一轮", "上一轮没逛完",
+        "首次收录·站点当前书架", "翻到 ${s.appeared} 本",
     ):
         assert token in script
+    # The two per-batch buttons are gone.
+    assert 'data-window="mark"' not in script
+    assert 'data-window="dismiss"' not in script
+    assert "这批不看了" not in script
 
 
 def test_retired_rewind_and_temporary_cursor_are_gone():
@@ -197,11 +207,17 @@ def test_retired_rewind_and_temporary_cursor_are_gone():
         assert gone not in script, gone
 
 
-def test_filter_disables_page_level_mark_but_keeps_dismiss():
-    script = _script()
-    assert "有筛选时禁用" in script
-    assert "'&filtered='+(filtered?'1':'0')" in script
-    assert "data-window=\"dismiss\"" in script
+def test_zh_quick_is_an_in_place_filter_not_a_view_jump():
+    html, script = web.HTML, _script()
+    assert 'id="zhQuick"' in html and ">只看中文<" in html
+    assert "中文 500" not in html
+    # Clicking toggles a language filter in the CURRENT view; it never calls
+    # applyViewMode (which would jump to 全站最新).
+    block = script.split("$('zhQuick').onclick=", 1)[1].split("$('books')", 1)[0]
+    assert "applyViewMode" not in block
+    assert "state.draftLangs.add('中文')" in block
+    assert "state.draftLangs.add('繁体字')" in block
+    assert "classList.toggle('on')" in block
 
 
 def test_batch_operations_work_over_real_http(monkeypatch):
@@ -224,15 +240,18 @@ def test_batch_operations_work_over_real_http(monkeypatch):
     d = v.json()
     assert d["total"] == 2 and len(d["window"]["segments"]) == 1
 
-    m = client.post("/api/window/mark-seen",
-                    params={"uid": "zlib:96", "filtered": "0"})
-    assert m.status_code == 200, m.text[:300]
-    assert m.json()["ok"] is True and m.json()["remaining"] == 1
-    assert client.get("/api/view", params={"mode": "new"}).json()["total"] == 1
+    # The GET above already recorded the page items as "appeared" (出现即已逛).
+    # mark-loaded is idempotent: replaying a uid adds nothing new.
+    ml = client.post("/api/window/mark-loaded", params={"uids": "zlib:96"})
+    assert ml.status_code == 200, ml.text[:300]
+    assert ml.json()["ok"] is True and ml.json()["added"] == 0
+    # Appearing does not remove; 清除已逛 does.
+    assert client.get("/api/view", params={"mode": "new"}).json()["total"] == 2
 
-    x = client.post("/api/window/dismiss-batch", params={"ts": "2300.0"})
+    # Both page items were recorded as appeared by the GET, so 清除已逛 clears 2.
+    x = client.post("/api/window/clear-seen", params={"filtered": "0"})
     assert x.status_code == 200, x.text[:300]
-    assert x.json()["ok"] is True
+    assert x.json()["ok"] is True and x.json()["cleared"] == 2
     assert client.get("/api/view", params={"mode": "new"}).json()["total"] == 0
 
 
@@ -445,3 +464,46 @@ def test_check_new_passes_the_smaller_depth_to_the_parser(monkeypatch):
 
     assert seen_limits and set(seen_limits) == {10}
     assert result["new_books"] == 390
+
+
+# --- v1.4.1 round 10: 排序生效 / 出现即已逛 / 只看中文 ----------------------
+
+def test_new_mode_honors_requested_sort():
+    """排序对「没看过的」真正生效 (added/published), not just cosmetically."""
+    library.upsert([card("old_year", 10), card("new_year", 11)], BASE, 2400.0)
+    # global_id asc -> 10 then 11; make years oppose global_id.
+    with store.connect() as conn:
+        conn.execute("UPDATE books SET year=CASE WHEN global_id=10 THEN 2030 ELSE 2020 END")
+    window.ensure_baseline()
+    cfg = {"selected": BASE, "max_books": 200, "page_size": 20, "cache_minutes": 30}
+    by_added = service.query_new_books(cfg, sort="added")
+    by_year = service.query_new_books(cfg, sort="published")
+    assert [b["global_id"] for b in by_added["items"]] == [11, 10]
+    assert [b["global_id"] for b in by_year["items"]] == [10, 11]
+    assert by_added["sort"] == "added" and by_year["sort"] == "published"
+
+
+def test_view_load_records_page_items_as_appeared(monkeypatch):
+    """A GET of mode=new marks every returned item as appeared, no click."""
+    library.upsert([card("a", 10), card("b", 11)], BASE, 2500.0)
+    window.ensure_baseline()
+    cfg = {"selected": BASE, "max_books": 200, "page_size": 20,
+           "cache_minutes": 30, "pool": [{"url": BASE}]}
+
+    def boom(*a, **kw):
+        raise AssertionError("new first paint must not hit the network")
+    monkeypatch.setattr(web, "load_config", lambda: cfg)
+    monkeypatch.setattr(service, "build_digest", boom)
+    monkeypatch.setattr(service.subcat, "get_map", lambda books, c: {})
+    TestClient(web.app).get("/api/view", params={"mode": "new"})
+    assert window.loaded_uids() == {"zlib:10", "zlib:11"}
+    assert window.cleared_uids() == set()  # not removed until 清除已逛
+
+
+def test_sort_value_is_kept_per_view():
+    """Changing 全站最新 sort cannot反显 into 没看过的 on switch-back."""
+    script = _script()
+    assert "state.sortByMode[state.mode]=$('sort').value" in script
+    block = script.split("function applyViewMode(mode){", 1)[1].split("$('viewTabs')", 1)[0]
+    assert "state.sortByMode[mode]" in block
+    assert "$('sort').value=want" in block
